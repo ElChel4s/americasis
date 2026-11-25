@@ -549,7 +549,7 @@ export const OrdersRepository = {
           `, [
             equipoId,
             rep.nombre || 'Repuesto / Accesorio',
-            rep.estado_condicion || 'Operativa',
+            rep.estado_condicion || null,
             seReemplaza,
             rep.porcentaje_carga !== undefined && rep.porcentaje_carga !== '' ? parseInt(rep.porcentaje_carga, 10) : null,
             rep.falla_detalle || null,
@@ -721,7 +721,7 @@ export const OrdersRepository = {
       const repRows = diagnosisData.repuestos.map((rep, idx) => ({
         equipo_id: resolvedEquipoId,
         nombre: rep.nombre || 'Repuesto / Accesorio',
-        estado_condicion: rep.estado_condicion || 'Operativa',
+        estado_condicion: rep.estado_condicion || null,
         se_reemplaza: Boolean(rep.se_reemplaza),
         porcentaje_carga: rep.porcentaje_carga !== undefined && rep.porcentaje_carga !== '' ? parseInt(rep.porcentaje_carga, 10) : null,
         falla_detalle: rep.falla_detalle || null,
@@ -931,11 +931,19 @@ export const OrdersRepository = {
             const reps = eq.equipo_repuestos_cotizados || [];
             const batAcc = accs.find(a => (a.accesorio_nombre || '').toLowerCase().includes('bater')) || {};
             const batRep = reps.find(r => (r.nombre || '').toLowerCase().includes('bater')) || {};
+            const antAcc = accs.find(a => (a.accesorio_nombre || '').toLowerCase().includes('anten')) || {};
+            const antRep = reps.find(r => (r.nombre || '').toLowerCase().includes('anten')) || {};
 
             const batPct = eq.bateria_porcentaje_carga ?? batAcc.bateria_porcentaje_carga ?? batRep.porcentaje_carga ?? null;
             const batMod = eq.bateria_modelo || batAcc.bateria_modelo || '';
             const batSer = eq.bateria_serie || batAcc.bateria_serie || '';
-            const batReemplazo = batRep.se_reemplaza || (batPct !== null && batPct <= 40);
+            const batReemplazo = batRep.se_reemplaza || (batPct !== null && batPct < 50);
+            const antReemplazo = Boolean(
+              antRep.se_reemplaza ||
+              antRep.estado_condicion === 'Dañado/Roto' ||
+              antRep.estado_condicion === 'Se sugiere reemplazo' ||
+              String(antAcc.antena_estado || '').toUpperCase() === 'REEMPLAZO'
+            );
 
             return {
               ...eq,
@@ -947,6 +955,8 @@ export const OrdersRepository = {
               imagenesInternas: diagImgs,
               imagenesDiagnostico: diagImgs,
               evidencias: allImgs,
+              antena_estado: antReemplazo ? 'REEMPLAZO' : (antAcc.antena_estado || (antRep.estado_condicion === 'Operativa' ? 'OPERATIVA' : null)),
+              antenaEstado: antReemplazo ? 'REEMPLAZO' : (antAcc.antena_estado || (antRep.estado_condicion === 'Operativa' ? 'OPERATIVA' : null)),
               bateria_porcentaje_carga: batPct,
               bateriaCarga: batPct,
               bateria_modelo: batMod,
@@ -1003,12 +1013,22 @@ export const OrdersRepository = {
 
         const batAcc = (accRows || []).find(a => (a.accesorio_nombre || '').toLowerCase().includes('bater')) || {};
         const batRep = (repRows || []).find(r => (r.nombre || '').toLowerCase().includes('bater')) || {};
+        const antAcc = (accRows || []).find(a => (a.accesorio_nombre || '').toLowerCase().includes('anten')) || {};
+        const antRep = (repRows || []).find(r => (r.nombre || '').toLowerCase().includes('anten')) || {};
 
         const batPct = eq.bateria_porcentaje_carga ?? batAcc.bateria_porcentaje_carga ?? batRep.porcentaje_carga ?? null;
         const batMod = eq.bateria_modelo || batAcc.bateria_modelo || '';
         const batSer = eq.bateria_serie || batAcc.bateria_serie || '';
-        const batReemplazo = batRep.se_reemplaza || (batPct !== null && batPct <= 40);
+        const batReemplazo = batRep.se_reemplaza || (batPct !== null && batPct < 50);
+        const antReemplazo = Boolean(
+          antRep.se_reemplaza ||
+          antRep.estado_condicion === 'Dañado/Roto' ||
+          antRep.estado_condicion === 'Se sugiere reemplazo' ||
+          String(antAcc.antena_estado || '').toUpperCase() === 'REEMPLAZO'
+        );
 
+        eq.antena_estado = antReemplazo ? 'REEMPLAZO' : (antAcc.antena_estado || (antRep.estado_condicion === 'Operativa' ? 'OPERATIVA' : null));
+        eq.antenaEstado = eq.antena_estado;
         eq.bateria_porcentaje_carga = batPct;
         eq.bateriaCarga = batPct;
         eq.bateria_modelo = batMod;

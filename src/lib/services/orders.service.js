@@ -911,7 +911,9 @@ export const OrdersService = {
             bateria_estado: eq.bateria_estado || eq.bateriaEstado || null,
             bateriaEstado: eq.bateriaEstado || eq.bateria_estado || null,
             bateria_presencia: eq.bateria_presencia || eq.bateriaPresencia || 'CON',
-            bateriaPresencia: eq.bateriaPresencia || eq.bateria_presencia || 'CON'
+            bateriaPresencia: eq.bateriaPresencia || eq.bateria_presencia || 'CON',
+            antena_estado: eq.antena_estado || eq.antenaEstado || null,
+            antenaEstado: eq.antenaEstado || eq.antena_estado || null
           }
         };
 

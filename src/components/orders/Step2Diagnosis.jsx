@@ -33,7 +33,7 @@ import QrMobileModal from '@/components/modals/QrMobileModal';
 import ImageCropModal from '@/components/modals/ImageCropModal';
 import RepuestoCombobox from '@/components/common/RepuestoCombobox';
 import { OrdersService } from '@/lib/services/orders.service';
-import { generarDescripcionServicio } from '@/lib/utils/deviceType';
+import { generarDescripcionServicio, buildHardwareDiagnosticBullets, getDeviceType } from '@/lib/utils/deviceType';
 
 // Lista de los 10 accesorios estándar requeridos
 const ACCESORIOS_DEFAULT = [
@@ -98,7 +98,11 @@ const FALLAS_PLACA_PREDEFINIDAS = [
 // Generador e inicializador de los 10 accesorios estándar + extras
 const inicializarEvaluacionAccesorios = (equipoActual = {}) => {
   const accsRecepcion = equipoActual.accesoriosRecepcion || {};
-  const repuestosGuardados = equipoActual.repuestos || [];
+  const accsArray = Array.isArray(equipoActual.accesorios)
+    ? equipoActual.accesorios
+    : (Array.isArray(equipoActual.equipo_accesorios_recepcion) ? equipoActual.equipo_accesorios_recepcion : []);
+  const repuestosGuardados = equipoActual.repuestos || equipoActual.repuestos_cotizados || equipoActual.equipo_repuestos_cotizados || [];
+  const tipoDispositivo = getDeviceType(equipoActual);
 
   const mapaGuardados = new Map();
   repuestosGuardados.forEach(r => {
@@ -107,51 +111,138 @@ const inicializarEvaluacionAccesorios = (equipoActual = {}) => {
     }
   });
 
+  const batAccRow = accsArray.find(a => (a?.accesorio_nombre || a?.nombre || '').toLowerCase().includes('bater'));
+  const antAccRow = accsArray.find(a => (a?.accesorio_nombre || a?.nombre || '').toLowerCase().includes('anten'));
+
   const resultado = [];
 
   ACCESORIOS_DEFAULT.forEach((nombre, idx) => {
     const key = nombre.trim().toLowerCase();
     const isBateria = key.includes('bater');
+    const isAntena = key.includes('anten');
     const guardado = mapaGuardados.get(key);
 
-    // Verificar si vino con el radio según recepción
+    // Verificar si vino con el radio según recepción (cruzando objeto accesoriosRecepcion y array accesorios)
     let recibidoEnMostrador = false;
+    let marcadoSinEnRecepcion = false;
+
     for (const [recKey, val] of Object.entries(accsRecepcion)) {
-      if (val === 'CON' && (recKey.toLowerCase().includes(key) || key.includes(recKey.toLowerCase()))) {
-        recibidoEnMostrador = true;
-        break;
+      const rkLow = recKey.toLowerCase();
+      if (!rkLow.includes('_') && (rkLow.includes(key) || key.includes(rkLow))) {
+        if (val === 'CON') recibidoEnMostrador = true;
+        if (val === 'SIN') marcadoSinEnRecepcion = true;
       }
     }
 
+    for (const accRow of accsArray) {
+      const aNom = (accRow?.accesorio_nombre || accRow?.nombre || '').toLowerCase();
+      if (aNom && (aNom.includes(key) || key.includes(aNom))) {
+        if (accRow.presencia === 'SIN') marcadoSinEnRecepcion = true;
+        else if (!accRow.presencia || accRow.presencia === 'CON') recibidoEnMostrador = true;
+      }
+    }
+
+    if (isBateria) {
+      const batPresExp = equipoActual.bateriaPresencia || equipoActual.bateria_presencia;
+      if (batPresExp === 'CON') {
+        recibidoEnMostrador = true;
+        marcadoSinEnRecepcion = false;
+      } else if (batPresExp === 'SIN') {
+        recibidoEnMostrador = false;
+        marcadoSinEnRecepcion = true;
+      } else if (tipoDispositivo === 'Handy / Portátil' && !marcadoSinEnRecepcion) {
+        recibidoEnMostrador = true;
+      }
+    }
+
+    if (isAntena && tipoDispositivo === 'Handy / Portátil' && !marcadoSinEnRecepcion) {
+      recibidoEnMostrador = true;
+    }
+
+    const rawBatPct = guardado?.porcentaje_carga !== undefined && guardado?.porcentaje_carga !== null
+      ? guardado.porcentaje_carga
+      : (equipoActual.bateriaCarga !== undefined && equipoActual.bateriaCarga !== null
+          ? equipoActual.bateriaCarga
+          : (equipoActual.bateria_porcentaje_carga !== undefined && equipoActual.bateria_porcentaje_carga !== null
+              ? equipoActual.bateria_porcentaje_carga
+              : (batAccRow?.bateria_porcentaje_carga !== undefined && batAccRow?.bateria_porcentaje_carga !== null
+                  ? batAccRow.bateria_porcentaje_carga
+                  : 80)));
+    const parsedBatPct = parseInt(rawBatPct, 10) >= 0 ? parseInt(rawBatPct, 10) : 80;
+
     if (guardado) {
+      let seReemplaza = Boolean(guardado.se_reemplaza);
+      let estadoCond = guardado.estado_condicion || (seReemplaza ? 'Se sugiere reemplazo' : null);
+
+      // Si no vino en mostrador y la BD solo guardó default 'Operativa' sin reemplazo, mantener null
+      if (!recibidoEnMostrador && !seReemplaza && estadoCond === 'Operativa') {
+        estadoCond = null;
+      }
+
+      if (isAntena) {
+        if (estadoCond === 'Dañado/Roto' || estadoCond === 'Se sugiere reemplazo' || seReemplaza) {
+          seReemplaza = true;
+          estadoCond = estadoCond || 'Dañado/Roto';
+        } else if (recibidoEnMostrador) {
+          const antRecRaw = String(equipoActual.antenaEstado || equipoActual.antena_estado || antAccRow?.antena_estado || accsRecepcion['Antena_estado'] || '').toLowerCase();
+          if (!estadoCond && (antRecRaw.includes('reemplazo') || antRecRaw.includes('dañad') || antRecRaw.includes('roto'))) {
+            estadoCond = 'Dañado/Roto';
+            seReemplaza = true;
+          } else {
+            estadoCond = estadoCond || 'Operativa';
+          }
+        }
+      }
+
+      if (isBateria && recibidoEnMostrador) {
+        const batNecesitaCambio = seReemplaza || estadoCond === 'Dañado/Roto' || estadoCond === 'Se sugiere reemplazo' || parsedBatPct < 50;
+        seReemplaza = batNecesitaCambio;
+        estadoCond = batNecesitaCambio ? (estadoCond === 'Dañado/Roto' ? 'Dañado/Roto' : 'Se sugiere reemplazo') : 'Operativa';
+      }
+
       resultado.push({
         ...guardado,
         id: guardado.id || `acc-std-${idx}`,
         nombre: guardado.nombre || nombre,
-        estado_condicion: guardado.estado_condicion || (guardado.se_reemplaza ? 'Se sugiere reemplazo' : null),
-        se_reemplaza: Boolean(guardado.se_reemplaza),
-        porcentaje_carga: isBateria 
-          ? (guardado.porcentaje_carga !== undefined && guardado.porcentaje_carga !== null ? guardado.porcentaje_carga : (parseInt(equipoActual.bateriaCarga, 10) || 100))
-          : null,
+        estado_condicion: estadoCond,
+        se_reemplaza: seReemplaza,
+        porcentaje_carga: isBateria ? parsedBatPct : null,
         falla_detalle: guardado.falla_detalle || '',
         repuesto_sugerido: guardado.repuesto_sugerido || `${nombre} Original`,
         cantidad: guardado.cantidad || 1,
-        precio: guardado.precio !== undefined ? guardado.precio : 0,
+        precio: guardado.precio !== undefined ? guardado.precio : (isBateria ? 280 : (isAntena ? 90 : 50)),
         es_manual: false,
         recibido_mostrador: recibidoEnMostrador
       });
       mapaGuardados.delete(key);
     } else {
+      let defaultCond = null;
+      let defaultReemplaza = false;
+
+      if (isBateria && recibidoEnMostrador) {
+        defaultReemplaza = equipoActual.bateriaEstado === 'REEMPLAZO' || equipoActual.bateria_estado === 'REEMPLAZO' || parsedBatPct < 50;
+        defaultCond = defaultReemplaza ? 'Se sugiere reemplazo' : 'Operativa';
+      } else if (isAntena && recibidoEnMostrador) {
+        const antRecRaw = String(equipoActual.antenaEstado || equipoActual.antena_estado || antAccRow?.antena_estado || accsRecepcion['Antena_estado'] || '').toLowerCase();
+        if (antRecRaw.includes('reemplazo') || antRecRaw.includes('dañad') || antRecRaw.includes('roto')) {
+          defaultCond = 'Dañado/Roto';
+          defaultReemplaza = true;
+        } else {
+          defaultCond = 'Operativa';
+          defaultReemplaza = false;
+        }
+      }
+
       resultado.push({
         id: `acc-std-${idx}`,
         nombre: nombre,
-        estado_condicion: null,
-        se_reemplaza: false,
-        porcentaje_carga: isBateria ? (parseInt(equipoActual.bateriaCarga, 10) || 100) : null,
+        estado_condicion: defaultCond,
+        se_reemplaza: defaultReemplaza,
+        porcentaje_carga: isBateria ? parsedBatPct : null,
         falla_detalle: '',
         repuesto_sugerido: `${nombre} Original`,
         cantidad: 1,
-        precio: isBateria ? 280 : (key.includes('anten') ? 90 : (key.includes('cargador') ? 180 : 50)),
+        precio: isBateria ? 280 : (isAntena ? 90 : (key.includes('cargador') ? 180 : 50)),
         es_manual: false,
         recibido_mostrador: recibidoEnMostrador
       });
@@ -216,8 +307,8 @@ export default function Step2Diagnosis({
 
   const initialReemplazo = Boolean(
     batRepuesto
-      ? batRepuesto.se_reemplaza
-      : (equipo.bateriaEstado === 'REEMPLAZO' || initialPorcentaje <= 40)
+      ? (batRepuesto.se_reemplaza || initialPorcentaje < 50)
+      : (equipo.bateriaEstado === 'REEMPLAZO' || equipo.bateria_estado === 'REEMPLAZO' || initialPorcentaje < 50)
   );
 
   const [bateriaPresencia, setBateriaPresencia] = useState(initialPresencia);
@@ -472,7 +563,7 @@ export default function Step2Diagnosis({
 
     let nextReemplazo = nuevosValores.recomendarReemplazo !== undefined
       ? Boolean(nuevosValores.recomendarReemplazo)
-      : (nuevosValores.porcentaje !== undefined && nextPct <= 40 ? true : bateriaRecomendarReemplazo);
+      : (nuevosValores.porcentaje !== undefined ? (nextPct < 50) : bateriaRecomendarReemplazo);
 
     if (nextPresencia === 'SIN') {
       nextReemplazo = false;
@@ -482,7 +573,7 @@ export default function Step2Diagnosis({
     if (nuevosValores.modelo !== undefined) setBateriaModelo(nextModelo);
     if (nuevosValores.serie !== undefined) setBateriaSerie(nextSerie);
     if (nuevosValores.porcentaje !== undefined) setBateriaPorcentaje(nextPct);
-    if (nuevosValores.recomendarReemplazo !== undefined || (nuevosValores.porcentaje !== undefined && nextPct <= 40)) {
+    if (nuevosValores.recomendarReemplazo !== undefined || nuevosValores.porcentaje !== undefined || nuevosValores.presencia !== undefined) {
       setBateriaRecomendarReemplazo(nextReemplazo);
     }
 
@@ -510,15 +601,21 @@ export default function Step2Diagnosis({
         updated.splice(1, 0, batData);
       }
 
-      const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, updated, nextPct);
+      const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, updated, nextPct, nextPresencia, nextReemplazo);
       setTextoDiagnostico(nuevoTexto);
 
       return updated;
     });
   };
 
-  // Generador automático de texto técnico basado en fallas y repuestos (Fase 2 / Fase 4)
-  const sintetizarTextoTecnico = (fallas, repuestosList, pctBateriaOverride) => {
+  // Generador automático de texto técnico basado en fallas y repuestos (usa el helper único compartido)
+  const sintetizarTextoTecnico = (
+    fallas,
+    repuestosList,
+    pctBateriaOverride,
+    presBateriaOverride,
+    reemplazoBatOverride
+  ) => {
     const lineas = [];
 
     if (!fallas || fallas.length === 0) {
@@ -531,49 +628,36 @@ export default function Step2Diagnosis({
       lineas.push(`- El equipo presenta fallas en: ${lista}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`);
     }
 
-    // Viñetas adicionales de antena, batería u otros repuestos evaluados
-    (repuestosList || []).forEach(r => {
-      const nombre = (r.nombre || '').trim();
-      const nombreLow = nombre.toLowerCase();
-      const condicion = r.estado_condicion;
+    const effPresencia = presBateriaOverride !== undefined ? presBateriaOverride : bateriaPresencia;
+    const effPct = pctBateriaOverride !== undefined && pctBateriaOverride !== null ? pctBateriaOverride : bateriaPorcentaje;
+    const effReemplazoBat = reemplazoBatOverride !== undefined ? reemplazoBatOverride : bateriaRecomendarReemplazo;
 
-      if (nombreLow.includes('anten')) {
-        // Regla explícita de Antena: Operativa, Dañado/Roto, o Se sugiere reemplazo
-        if (condicion === 'Operativa') {
-          lineas.push('- Antena funciona con normalidad.');
-        } else if (condicion === 'Dañado/Roto') {
-          if (r.se_reemplaza) {
-            lineas.push('- Antena dañada/rota, se sugiere reemplazo.');
-          } else {
-            lineas.push('- Antena dañada/rota.');
-          }
-        } else if (r.se_reemplaza || condicion === 'Se sugiere reemplazo') {
-          lineas.push('- La antena presenta desgaste por uso, pero está funcionando con normalidad, se recomienda su reemplazo, se cotizará en forma opcional.');
-        }
-      } else if (nombreLow.includes('bater')) {
-        const cap = pctBateriaOverride !== undefined && pctBateriaOverride !== null
-          ? pctBateriaOverride
-          : (r.porcentaje_carga !== null && r.porcentaje_carga !== undefined 
-              ? r.porcentaje_carga 
-              : (bateriaPorcentaje ?? (parseInt(equipo.bateriaCarga, 10) || 45)));
+    const { allBullets } = buildHardwareDiagnosticBullets({
+      ...equipo,
+      repuestos: repuestosList || [],
+      bateria_presencia: effPresencia,
+      bateriaPresencia: effPresencia,
+      bateria_porcentaje_carga: effPresencia === 'CON' ? effPct : null,
+      bateriaCarga: effPresencia === 'CON' ? effPct : null,
+      bateria_estado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
+      bateriaEstado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA'
+    });
 
-        if (r.se_reemplaza || condicion === 'Se sugiere reemplazo') {
-          lineas.push(`- La batería tiene una capacidad de carga del ${cap}% se debe reemplazar, se cotizará en accesorios.`);
-        } else if (condicion === 'Dañado/Roto') {
-          lineas.push(`- La batería se encuentra dañada/rota (capacidad ${cap}%).`);
-        }
-      } else {
-        // Otros accesorios estándar o manuales (ej: Cover PTT, Clip, Carcasa, Micrófono...)
-        if (r.se_reemplaza || condicion === 'Se sugiere reemplazo') {
-          lineas.push(`- Se sugiere reemplazo de ${nombre || 'accesorio'} (${r.falla_detalle || r.estado_condicion || 'Desgaste operativo'}).`);
-        } else if (condicion === 'Dañado/Roto') {
-          lineas.push(`- El equipo presenta ${nombre || 'accesorio'} dañado/roto.`);
-        }
-      }
+    allBullets.forEach(bullet => {
+      lineas.push(`- ${bullet}`);
     });
 
     return lineas.join('\n');
   };
+
+  // Si el equipo ingresa sin texto_diagnostico guardado, pre-poblar inmediatamente con el diagnóstico + batería + antena
+  useEffect(() => {
+    if (!String(equipo.texto_diagnostico || '').trim()) {
+      const inicial = sintetizarTextoTecnico(fallasSeleccionadas, repuestos);
+      setTextoDiagnostico(inicial);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleAgregarRepuestoCatalogo = (item) => {
     const nuevo = {
@@ -599,33 +683,97 @@ export default function Step2Diagnosis({
   // Manejo de condición en accesorios: Operativa / Dañado/Roto / Se sugiere reemplazo
   const handleSetCondicion = (idx, condicion) => {
     const copia = [...repuestos];
-    const item = copia[idx];
+    const item = { ...copia[idx] };
+    const nombreLow = (item.nombre || '').toLowerCase();
+    const esAntena = nombreLow.includes('anten');
+    const esBateria = nombreLow.includes('bater');
+
+    let nextBatPres = bateriaPresencia;
+    let nextBatReemp = bateriaRecomendarReemplazo;
+
     if (item.estado_condicion === condicion) {
       // Toggle off si se vuelve a presionar el mismo
       item.estado_condicion = null;
       item.se_reemplaza = false;
+      if (esBateria) {
+        nextBatReemp = false;
+        setBateriaRecomendarReemplazo(false);
+      }
     } else {
       item.estado_condicion = condicion;
       if (condicion === 'Se sugiere reemplazo') {
         item.se_reemplaza = true;
+      } else if (condicion === 'Dañado/Roto') {
+        // Sincronizar automáticamente se_reemplaza = true para Antena (y Batería) cuando están dañadas/rotas
+        if (esAntena || esBateria) {
+          item.se_reemplaza = true;
+        }
       } else if (condicion === 'Operativa') {
         item.se_reemplaza = false;
       }
+
+      if (esBateria) {
+        nextBatPres = 'CON';
+        nextBatReemp = Boolean(item.se_reemplaza);
+        setBateriaPresencia('CON');
+        setBateriaRecomendarReemplazo(nextBatReemp);
+      }
     }
+
+    copia[idx] = item;
     setRepuestos(copia);
 
     // Actualizar texto técnico automáticamente
-    const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, copia);
+    const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, copia, bateriaPorcentaje, nextBatPres, nextBatReemp);
     setTextoDiagnostico(nuevoTexto);
   };
 
   const handleRepuestoChange = (index, field, value) => {
     const copia = [...repuestos];
-    copia[index] = { ...copia[index], [field]: value };
+    const updatedItem = { ...copia[index], [field]: value };
+    const nombreLow = (updatedItem.nombre || '').toLowerCase();
+    const esAntena = nombreLow.includes('anten');
+    const esBateria = nombreLow.includes('bater');
+
+    let nextBatPct = bateriaPorcentaje;
+    let nextBatPres = bateriaPresencia;
+    let nextBatReemp = bateriaRecomendarReemplazo;
+
+    if (esBateria) {
+      if (field === 'porcentaje_carga') {
+        const pctNum = value === null || value === undefined ? null : Math.max(0, Math.min(100, parseInt(value, 10) || 0));
+        updatedItem.porcentaje_carga = pctNum;
+        nextBatPct = pctNum ?? 0;
+        nextBatPres = 'CON';
+        nextBatReemp = pctNum !== null ? pctNum < 50 : false;
+        updatedItem.se_reemplaza = nextBatReemp;
+        updatedItem.estado_condicion = nextBatReemp ? 'Se sugiere reemplazo' : 'Operativa';
+        setBateriaPresencia('CON');
+        setBateriaPorcentaje(nextBatPct);
+        setBateriaRecomendarReemplazo(nextBatReemp);
+      } else if (field === 'se_reemplaza') {
+        nextBatPres = 'CON';
+        nextBatReemp = Boolean(value);
+        updatedItem.estado_condicion = nextBatReemp
+          ? (updatedItem.estado_condicion === 'Dañado/Roto' ? 'Dañado/Roto' : 'Se sugiere reemplazo')
+          : 'Operativa';
+        setBateriaPresencia('CON');
+        setBateriaRecomendarReemplazo(nextBatReemp);
+      }
+    } else if (esAntena && field === 'se_reemplaza') {
+      // Sincronización bidireccional Antena <-> se_reemplaza
+      if (!value && updatedItem.estado_condicion === 'Dañado/Roto') {
+        updatedItem.estado_condicion = 'Operativa';
+      } else if (value && updatedItem.estado_condicion === 'Operativa') {
+        updatedItem.estado_condicion = 'Se sugiere reemplazo';
+      }
+    }
+
+    copia[index] = updatedItem;
     setRepuestos(copia);
 
     if (field === 'nombre' || field === 'porcentaje_carga' || field === 'falla_detalle' || field === 'se_reemplaza' || field === 'estado_condicion') {
-      const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, copia);
+      const nuevoTexto = sintetizarTextoTecnico(fallasSeleccionadas, copia, nextBatPct, nextBatPres, nextBatReemp);
       setTextoDiagnostico(nuevoTexto);
     }
   };
@@ -724,43 +872,53 @@ export default function Step2Diagnosis({
   const totalEquipo = subtotal1_servicio + subtotal2_accesorios;
 
   // Payload sincronizado
-  const diagnosisPayload = useMemo(() => ({
-    reparacion_rechazada: reparacionRechazada,
-    motivo_rechazo: reparacionRechazada ? motivoRechazo : null,
-    estado_individual: reparacionRechazada ? 'RECHAZADO' : 'EN_DIAGNOSTICO',
-    texto_diagnostico: textoDiagnostico,
-    notas_adicionales: notasAdicionales,
-    descripcion_servicio: equipo.descripcion_servicio_manual && equipo.descripcion_servicio
-      ? equipo.descripcion_servicio
-      : generarDescripcionServicio({
-          ...equipo,
-          fallas: fallasSeleccionadas,
-          repuestos: repuestos,
-          texto_diagnostico: textoDiagnostico,
-          no_autorizo_revision: reparacionRechazada
-        }),
-    costo_servicio: subtotal1_servicio,
-    fallas: fallasSeleccionadas,
-    repuestos: repuestos,
-    imagenesInternas: imagenesInternas,
-    imagenesDiagnostico: imagenesInternas,
-    
-    bateria_porcentaje_carga: bateriaPresencia === 'CON' ? bateriaPorcentaje : null,
-    bateriaCarga: bateriaPresencia === 'CON' ? bateriaPorcentaje : null,
-    bateria_modelo: bateriaModelo || null,
-    bateriaModelo: bateriaModelo || null,
-    bateria_serie: bateriaSerie || null,
-    bateriaSerie: bateriaSerie || null,
-    bateria_estado: bateriaPresencia === 'CON' ? (bateriaRecomendarReemplazo ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
-    bateriaEstado: bateriaPresencia === 'CON' ? (bateriaRecomendarReemplazo ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
-    bateriaPresencia: bateriaPresencia,
-    bateria_presencia: bateriaPresencia,
-    subtotales: {
-      subtotal1_servicio,
-      subtotal2_accesorios,
-      total: totalEquipo
-    }
-  }), [reparacionRechazada, motivoRechazo, textoDiagnostico, notasAdicionales, equipo.descripcion_servicio, subtotal1_servicio, subtotal2_accesorios, totalEquipo, fallasSeleccionadas, repuestos, imagenesInternas, bateriaPresencia, bateriaPorcentaje, bateriaModelo, bateriaSerie, bateriaRecomendarReemplazo]);
+  const diagnosisPayload = useMemo(() => {
+    const antRep = repuestos.find(r => (r.nombre || '').toLowerCase().includes('anten'));
+    const antEstadoSync = antRep
+      ? (antRep.se_reemplaza || antRep.estado_condicion === 'Dañado/Roto' || antRep.estado_condicion === 'Se sugiere reemplazo'
+          ? 'REEMPLAZO'
+          : (antRep.estado_condicion === 'Operativa' ? 'OPERATIVA' : (equipo.antenaEstado || equipo.antena_estado || null)))
+      : (equipo.antenaEstado || equipo.antena_estado || null);
+
+    return {
+      reparacion_rechazada: reparacionRechazada,
+      motivo_rechazo: reparacionRechazada ? motivoRechazo : null,
+      estado_individual: reparacionRechazada ? 'RECHAZADO' : 'EN_DIAGNOSTICO',
+      texto_diagnostico: textoDiagnostico,
+      notas_adicionales: notasAdicionales,
+      descripcion_servicio: equipo.descripcion_servicio_manual && equipo.descripcion_servicio
+        ? equipo.descripcion_servicio
+        : generarDescripcionServicio({
+            ...equipo,
+            fallas: fallasSeleccionadas,
+            repuestos: repuestos,
+            texto_diagnostico: textoDiagnostico,
+            no_autorizo_revision: reparacionRechazada
+          }),
+      costo_servicio: subtotal1_servicio,
+      fallas: fallasSeleccionadas,
+      repuestos: repuestos,
+      imagenesInternas: imagenesInternas,
+      imagenesDiagnostico: imagenesInternas,
+      antena_estado: antEstadoSync,
+      antenaEstado: antEstadoSync,
+      bateria_porcentaje_carga: bateriaPresencia === 'CON' ? bateriaPorcentaje : null,
+      bateriaCarga: bateriaPresencia === 'CON' ? bateriaPorcentaje : null,
+      bateria_modelo: bateriaModelo || null,
+      bateriaModelo: bateriaModelo || null,
+      bateria_serie: bateriaSerie || null,
+      bateriaSerie: bateriaSerie || null,
+      bateria_estado: bateriaPresencia === 'CON' ? (bateriaRecomendarReemplazo || bateriaPorcentaje < 50 ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
+      bateriaEstado: bateriaPresencia === 'CON' ? (bateriaRecomendarReemplazo || bateriaPorcentaje < 50 ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
+      bateriaPresencia: bateriaPresencia,
+      bateria_presencia: bateriaPresencia,
+      subtotales: {
+        subtotal1_servicio,
+        subtotal2_accesorios,
+        total: totalEquipo
+      }
+    };
+  }, [reparacionRechazada, motivoRechazo, textoDiagnostico, notasAdicionales, equipo, subtotal1_servicio, subtotal2_accesorios, totalEquipo, fallasSeleccionadas, repuestos, imagenesInternas, bateriaPresencia, bateriaPorcentaje, bateriaModelo, bateriaSerie, bateriaRecomendarReemplazo]);
 
   const lastSyncedRef = useRef('');
   const onChangeRef = useRef(onChange);
@@ -1048,19 +1206,19 @@ export default function Step2Diagnosis({
 
                 {/* Badge Dinámico de Diagnóstico de Celda */}
                 <div className={`px-3 py-1 rounded-full text-xs font-black border flex items-center gap-1.5 self-start sm:self-auto ${
-                  bateriaPorcentaje <= 40
+                  bateriaPorcentaje < 50
                     ? 'bg-red-50 text-red-700 border-red-300'
                     : bateriaPorcentaje <= 70
                     ? 'bg-amber-50 text-amber-700 border-amber-300'
                     : 'bg-emerald-50 text-emerald-700 border-emerald-300'
                 }`}>
                   <span className="text-sm">
-                    {bateriaPorcentaje <= 40 ? '🔴' : (bateriaPorcentaje <= 70 ? '🟡' : '🟢')}
+                    {bateriaPorcentaje < 50 ? '🔴' : (bateriaPorcentaje <= 70 ? '🟡' : '🟢')}
                   </span>
                   <span>
-                    {bateriaPorcentaje <= 40 
-                      ? 'Celda Crítica / Degradada (<= 40%)' 
-                      : (bateriaPorcentaje <= 70 ? 'Rendimiento Regular / Desgaste Operativo (41%-70%)' : 'Celda Óptima / Buen Rendimiento (71%-100%)')}
+                    {bateriaPorcentaje < 50 
+                      ? 'Celda Crítica / Degradada (< 50%)' 
+                      : (bateriaPorcentaje <= 70 ? 'Rendimiento Regular / Desgaste Operativo (50%-70%)' : 'Celda Óptima / Buen Rendimiento (71%-100%)')}
                   </span>
                 </div>
               </div>
@@ -1075,7 +1233,7 @@ export default function Step2Diagnosis({
                   value={bateriaPorcentaje}
                   onChange={(e) => handleActualizarBateria({ porcentaje: e.target.value })}
                   className={`flex-1 h-3 rounded-lg cursor-pointer appearance-none transition-all ${
-                    bateriaPorcentaje <= 40 
+                    bateriaPorcentaje < 50 
                       ? 'accent-red-600 bg-red-100' 
                       : bateriaPorcentaje <= 70 
                       ? 'accent-amber-500 bg-amber-100' 
@@ -1108,7 +1266,7 @@ export default function Step2Diagnosis({
                     onClick={() => handleActualizarBateria({ porcentaje: pct })}
                     className={`px-3 py-1 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                       bateriaPorcentaje === pct
-                        ? (pct <= 40 ? 'bg-red-600 text-white border-red-600 shadow-xs' : (pct <= 70 ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-emerald-600 text-white border-emerald-600 shadow-xs'))
+                        ? (pct < 50 ? 'bg-red-600 text-white border-red-600 shadow-xs' : (pct <= 70 ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-emerald-600 text-white border-emerald-600 shadow-xs'))
                         : 'bg-white text-gray-700 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
@@ -1129,7 +1287,7 @@ export default function Step2Diagnosis({
                   <span className="font-black text-xs sm:text-sm">
                     Recomendar Reemplazo de Batería en Cotización
                   </span>
-                  {bateriaPorcentaje <= 40 && (
+                  {bateriaPorcentaje < 50 && (
                     <span className="text-[10px] font-bold bg-red-200 text-red-800 px-2 py-0.5 rounded-md">
                       Auto-sugerido por baja capacidad
                     </span>

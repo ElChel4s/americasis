@@ -337,62 +337,321 @@ export function getDescripcionEfectiva(equipo = {}) {
 
 
 /**
+ * Construye las viñetas normalizadas de hardware y accesorios evaluados (Batería, Antena y otros repuestos)
+ * cruzando recepción (`accesorios`, `accesoriosRecepcion`) y laboratorio (`repuestos`, `repuestos_cotizados`).
+ * Garantiza reporte explícito de Batería (operativa con % o reemplazo con %) y Antena (desgaste/operativa o corte/reemplazo).
+ * @param {Object} equipo
+ * @returns {{ batteryBullet: string|null, antennaBullet: string|null, otherAccessoryBullets: string[], allBullets: string[] }}
+ */
+export function buildHardwareDiagnosticBullets(equipo = {}) {
+  if (!equipo) {
+    return { batteryBullet: null, antennaBullet: null, otherAccessoryBullets: [], allBullets: [] };
+  }
+
+  const tipo = getDeviceType(equipo);
+  const accs = Array.isArray(equipo.accesorios)
+    ? equipo.accesorios
+    : (Array.isArray(equipo.equipo_accesorios_recepcion) ? equipo.equipo_accesorios_recepcion : []);
+  const accRec = equipo.accesoriosRecepcion || {};
+  const reps = Array.isArray(equipo.repuestos)
+    ? equipo.repuestos
+    : (Array.isArray(equipo.repuestos_cotizados)
+        ? equipo.repuestos_cotizados
+        : (Array.isArray(equipo.equipo_repuestos_cotizados) ? equipo.equipo_repuestos_cotizados : []));
+
+  // 1. BATERÍA (Operativa y Degradada)
+  const batAcc = accs.find(a => (a?.accesorio_nombre || a?.nombre || '').toLowerCase().includes('bater'));
+  const batRep = reps.find(r => (r?.nombre || r?.descripcion || '').toLowerCase().includes('bater'));
+
+  const batPresExplicitRaw = equipo.bateria_presencia ?? equipo.bateriaPresencia;
+  const batRecObjPres = accRec['Batería'] ?? accRec['Bateria'] ?? accRec['bateria'];
+  const batAccPres = batAcc?.presencia;
+
+  const batRepForcePresent = Boolean(
+    batRep && (
+      batRep.se_reemplaza ||
+      batRep.estado_condicion === 'Dañado/Roto' ||
+      batRep.estado_condicion === 'Se sugiere reemplazo'
+    )
+  );
+  const batRepEvaluada = Boolean(
+    batRep && (batRepForcePresent || batRep.estado_condicion === 'Operativa')
+  );
+
+  let hasBattery = false;
+  if (
+    batPresExplicitRaw === 'SIN' ||
+    equipo.bateria_estado === 'SIN_BATERIA' ||
+    equipo.bateriaEstado === 'SIN_BATERIA'
+  ) {
+    hasBattery = batRepForcePresent;
+  } else if (batAccPres === 'SIN' || batRecObjPres === 'SIN') {
+    hasBattery = batPresExplicitRaw === 'CON' || batRepForcePresent;
+  } else {
+    hasBattery = Boolean(
+      batPresExplicitRaw === 'CON' ||
+      batRecObjPres === 'CON' ||
+      (batAcc && (!batAcc.presencia || batAcc.presencia === 'CON')) ||
+      batRepEvaluada ||
+      batRep?.recibido_mostrador ||
+      (equipo.bateria_porcentaje_carga !== null && equipo.bateria_porcentaje_carga !== undefined && equipo.bateria_porcentaje_carga !== '') ||
+      (equipo.bateriaCarga !== null && equipo.bateriaCarga !== undefined && equipo.bateriaCarga !== '') ||
+      tipo === 'Handy / Portátil'
+    );
+  }
+
+  let batteryBullet = null;
+  if (hasBattery) {
+    const rawPctCandidates = [
+      batRep?.porcentaje_carga,
+      equipo.bateria_porcentaje_carga,
+      equipo.bateriaCarga,
+      batAcc?.bateria_porcentaje_carga,
+      accRec['Batería_carga'],
+      accRec['bateria_carga']
+    ];
+    let pctNum = null;
+    for (const cand of rawPctCandidates) {
+      if (cand !== null && cand !== undefined && cand !== '' && !isNaN(Number(cand))) {
+        pctNum = Math.max(0, Math.min(100, parseInt(cand, 10)));
+        break;
+      }
+    }
+
+    const batEstadoExplicit = String(equipo.bateria_estado || equipo.bateriaEstado || '').toUpperCase();
+    const isDegradedOrReplace = Boolean(
+      batRep?.se_reemplaza ||
+      batRep?.estado_condicion === 'Dañado/Roto' ||
+      batRep?.estado_condicion === 'Se sugiere reemplazo' ||
+      batEstadoExplicit === 'REEMPLAZO' ||
+      (pctNum !== null && pctNum < 50)
+    );
+
+    if (isDegradedOrReplace) {
+      if (pctNum !== null) {
+        batteryBullet = `La batería tiene una capacidad de carga del ${pctNum}%, se debe reemplazar (se cotizará en accesorios).`;
+      } else {
+        batteryBullet = 'La batería se encuentra dañada/agotada, se debe reemplazar (se cotizará en accesorios).';
+      }
+    } else {
+      if (pctNum !== null) {
+        batteryBullet = `La batería tiene una capacidad de carga del ${pctNum}% y funciona con normalidad.`;
+      } else {
+        batteryBullet = 'La batería se encuentra operativa y funciona con normalidad.';
+      }
+    }
+  }
+
+  // 2. ANTENA (Operativa y Dañada/Corte)
+  const antAcc = accs.find(a => (a?.accesorio_nombre || a?.nombre || '').toLowerCase().includes('anten'));
+  const antRep = reps.find(r => (r?.nombre || r?.descripcion || '').toLowerCase().includes('anten'));
+
+  const antRecObjPres = accRec['Antena'] ?? accRec['antena'];
+  const antAccPres = antAcc?.presencia;
+
+  const antRepForcePresent = Boolean(
+    antRep && (
+      antRep.se_reemplaza ||
+      antRep.estado_condicion === 'Dañado/Roto' ||
+      antRep.estado_condicion === 'Se sugiere reemplazo'
+    )
+  );
+  const antRepEvaluada = Boolean(
+    antRep && (antRepForcePresent || antRep.estado_condicion === 'Operativa')
+  );
+
+  let hasAntenna = false;
+  if (antAccPres === 'SIN' || antRecObjPres === 'SIN') {
+    hasAntenna = antRepForcePresent;
+  } else {
+    hasAntenna = Boolean(
+      antRecObjPres === 'CON' ||
+      (antAcc && (!antAcc.presencia || antAcc.presencia === 'CON')) ||
+      equipo.antenaEstado ||
+      equipo.antena_estado ||
+      antRepEvaluada ||
+      antRep?.recibido_mostrador ||
+      tipo === 'Handy / Portátil'
+    );
+  }
+
+  let antennaBullet = null;
+  if (hasAntenna) {
+    const antLabCond = antRep?.estado_condicion || null;
+    const antLabReemplazo = Boolean(antRep?.se_reemplaza);
+    const antRecEstado = String(
+      equipo.antenaEstado ||
+      equipo.antena_estado ||
+      antAcc?.antena_estado ||
+      accRec['Antena_estado'] ||
+      ''
+    ).toLowerCase();
+
+    let isAntennaDamagedOrReplace = false;
+    if (antLabCond === 'Dañado/Roto' || antLabCond === 'Se sugiere reemplazo' || antLabReemplazo) {
+      isAntennaDamagedOrReplace = true;
+    } else if (antLabCond === 'Operativa' && !antLabReemplazo) {
+      isAntennaDamagedOrReplace = false;
+    } else if (
+      antRecEstado.includes('reemplazo') ||
+      antRecEstado.includes('dañad') ||
+      antRecEstado.includes('danad') ||
+      antRecEstado.includes('roto') ||
+      antRecEstado.includes('corte')
+    ) {
+      isAntennaDamagedOrReplace = true;
+    }
+
+    if (isAntennaDamagedOrReplace) {
+      antennaBullet = 'La antena presenta corte / daño físico (no operativa), se debe reemplazar (se cotizará en accesorios).';
+    } else {
+      antennaBullet = 'La antena presenta desgaste por uso y funciona con normalidad.';
+    }
+  }
+
+  // 3. OTROS ACCESORIOS Y REPUESTOS (Cover PTT, Clip, Micrófono, etc.)
+  const otherAccessoryBullets = [];
+  reps.forEach(r => {
+    const nombre = (r?.nombre || r?.descripcion || '').trim();
+    if (!nombre) return;
+    const low = nombre.toLowerCase();
+    if (low.includes('bater') || low.includes('anten')) return;
+
+    const condicion = r.estado_condicion;
+    if (r.se_reemplaza || condicion === 'Se sugiere reemplazo') {
+      otherAccessoryBullets.push(
+        `Se sugiere reemplazo de ${nombre} (${r.falla_detalle || condicion || 'Desgaste operativo'}).`
+      );
+    } else if (condicion === 'Dañado/Roto') {
+      otherAccessoryBullets.push(`El equipo presenta ${nombre} dañado/roto.`);
+    }
+  });
+
+  const allBullets = [
+    ...(batteryBullet ? [batteryBullet] : []),
+    ...(antennaBullet ? [antennaBullet] : []),
+    ...otherAccessoryBullets
+  ];
+
+  return {
+    batteryBullet,
+    antennaBullet,
+    otherAccessoryBullets,
+    allBullets
+  };
+}
+
+/**
  * Retorna las líneas limpias de diagnóstico técnico para un equipo en la sección 2 del informe.
- * Aplica prioridad exclusiva: si el usuario/técnico redactó o editó texto_diagnostico,
- * se utiliza ÚNICAMENTE dicho texto (limpiando guiones iniciales redundantes para evitar "• - -").
- * Si no hay texto manual, se genera el texto a partir de las fallas registradas de la placa y repuestos dañados.
+ * Combina el diagnóstico electrónico principal (texto_diagnostico o fallas de placa) con las viñetas
+ * obligatorias de hardware (`buildHardwareDiagnosticBullets`) sin duplicar ni omitir batería/antena.
  * @param {Object} equipo
  * @returns {string[]}
  */
 export function obtenerLineasDiagnosticoEquipo(equipo = {}) {
   if (!equipo) return [];
 
-  // 1. Si el usuario redactó/editó en Fase 2 o 3, usar ÚNICAMENTE su texto:
+  const {
+    batteryBullet,
+    antennaBullet,
+    otherAccessoryBullets
+  } = buildHardwareDiagnosticBullets(equipo);
+
+  // 1. Obtener líneas principales (redactadas en texto_diagnostico o autogeneradas desde fallas)
   const textoManual = String(equipo.texto_diagnostico || '').trim();
+  let baseLines = [];
+
   if (textoManual.length > 0) {
-    const rawLines = textoManual.split('\n');
-    const cleanedLines = rawLines
+    baseLines = textoManual
+      .split('\n')
       .map(line => line.trim().replace(/^[-–—•*\s]+/, '').trim())
       .filter(line => line.length > 0);
+  }
 
-    if (cleanedLines.length > 0) {
-      return cleanedLines;
+  if (baseLines.length === 0) {
+    const fallas = (equipo.fallas_placa || equipo.equipo_fallas || equipo.fallas || [])
+      .map(f => {
+        if (typeof f === 'string') return f.trim();
+        return f.label || f.descripcion || f.nombre || '';
+      })
+      .filter(Boolean);
+
+    if (fallas.length === 1) {
+      baseLines.push(
+        `El equipo presenta falla en ${fallas[0].toLowerCase()}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`
+      );
+    } else if (fallas.length > 1) {
+      baseLines.push(
+        `El equipo presenta fallas en: ${fallas.map(f => f.toLowerCase()).join(', ')}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`
+      );
+    } else {
+      baseLines.push(
+        'Revisión técnica general, pruebas de transmisión/recepción operativas y mantenimiento preventivo.'
+      );
     }
   }
 
-  // 2. Fallback: Si no hay texto manual, usar las fallas autogeneradas de la placa y repuestos dañados:
-  const fallas = (equipo.fallas_placa || equipo.equipo_fallas || equipo.fallas || [])
-    .map(f => {
-      if (typeof f === 'string') return f.trim();
-      return f.label || f.descripcion || f.nombre || '';
-    })
-    .filter(Boolean);
+  // 2. Normalizar / reemplazar viñetas automáticas de batería o antena para evitar duplicación
+  const isAutoBatteryLine = (line) =>
+    /^(la\s+)?bater[ií]a\s+(tiene\s+una\s+capacidad|se\s+encuentra\s+(operativa|dañada|danada))/i.test(line);
 
-  const repuestosDanados = (equipo.repuestos_cotizados || equipo.equipo_repuestos_cotizados || equipo.repuestos || [])
-    .filter(r => r.se_reemplaza || r.estado_condicion === 'Dañado/Roto' || r.estado_condicion === 'Se sugiere reemplazo')
-    .map(r => (typeof r === 'string' ? r : r.nombre || ''))
-    .filter(Boolean);
+  const isAutoAntennaLine = (line) =>
+    /^(la\s+)?antena\s+(funciona\s+con\s+normalidad|dañada\/rota|danada\/rota|presenta\s+(desgaste|corte))/i.test(line);
 
-  const lineasFallback = [];
-  if (fallas.length > 0) {
-    lineasFallback.push(
-      `El equipo presenta falla en ${fallas.join(', ')}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`
-    );
+  const finalLines = [];
+  let batteryHandled = false;
+  let antennaHandled = false;
+
+  baseLines.forEach(line => {
+    if (isAutoBatteryLine(line)) {
+      if (batteryBullet && !batteryHandled) {
+        finalLines.push(batteryBullet);
+        batteryHandled = true;
+      }
+      return;
+    }
+
+    if (isAutoAntennaLine(line)) {
+      if (antennaBullet && !antennaHandled) {
+        finalLines.push(antennaBullet);
+        antennaHandled = true;
+      }
+      return;
+    }
+
+    if (/\bbater[ií]a\b/i.test(line)) {
+      batteryHandled = true;
+    }
+    if (/\bantena\b/i.test(line)) {
+      antennaHandled = true;
+    }
+
+    finalLines.push(line);
+  });
+
+  // 3. Garantizar que batería y antena aparezcan si el equipo ingresó con ellas
+  if (batteryBullet && !batteryHandled) {
+    finalLines.push(batteryBullet);
   }
-  if (repuestosDanados.length > 0) {
-    lineasFallback.push(
-      `Presenta anomalía o daño en accesorios/repuestos: ${repuestosDanados.join(', ')}.`
-    );
+  if (antennaBullet && !antennaHandled) {
+    finalLines.push(antennaBullet);
   }
 
-  if (lineasFallback.length > 0) {
-    return lineasFallback;
-  }
+  // 4. Garantizar otros accesorios dañados / con reemplazo sugerido sin duplicar
+  otherAccessoryBullets.forEach(bullet => {
+    const normBullet = bullet.toLowerCase();
+    const alreadyExists = finalLines.some(l => l.toLowerCase() === normBullet);
+    if (!alreadyExists) {
+      const matchNombre = bullet.match(/(?:reemplazo de|el equipo presenta)\s+(.+?)\s*(?:\(|dañado\/roto\.?$)/i);
+      const accNameLow = matchNombre && matchNombre[1] ? matchNombre[1].trim().toLowerCase() : '';
+      const hasAccMention = accNameLow && finalLines.some(l => l.toLowerCase().includes(accNameLow));
+      if (!hasAccMention) {
+        finalLines.push(bullet);
+      }
+    }
+  });
 
-  // 3. Fallback base:
-  return [
-    'Revisión técnica general, pruebas de transmisión/recepción operativas y mantenimiento preventivo.'
-  ];
+  return finalLines;
 }
 
 /**

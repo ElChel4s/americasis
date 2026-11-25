@@ -193,7 +193,7 @@ export default function Step4ReportPreview({
         });
       }
 
-      if ((eq.bateriaEstado === 'REEMPLAZO' || (parseInt(eq.bateriaCarga, 10) > 0 && parseInt(eq.bateriaCarga, 10) < 70)) && !(eq.repuestos || []).some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('bater'))) {
+      if ((eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) && !(eq.repuestos || []).some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('bater'))) {
         list.push({
           nombre: `Batería Li-Ion ${eq.bateriaModelo || 'Alta Capacidad'}`,
           cantidad: 1,

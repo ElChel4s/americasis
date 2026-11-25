@@ -209,7 +209,7 @@ export default function Step3Budget({
       }
 
       // Si la batería fue sugerida para reemplazo en Fase 1 o baja carga
-      if ((eq.bateriaEstado === 'REEMPLAZO' || (parseInt(eq.bateriaCarga, 10) > 0 && parseInt(eq.bateriaCarga, 10) < 70)) && !(eq.repuestos || []).some(r => r.nombre?.toLowerCase().includes('bater'))) {
+      if ((eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) && !(eq.repuestos || []).some(r => r.nombre?.toLowerCase().includes('bater'))) {
         list.push({
           id: `bat-${eqIdx}`,
           equipoIdx: eqIdx,

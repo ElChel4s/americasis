@@ -1,5 +1,6 @@
 import { Document, Paragraph, TextRun, Packer, AlignmentType } from 'docx';
 import { numeroALetras } from '../../lib/common/numero-a-letras';
+import { obtenerTextoDiagnosticoEquipo } from '../../lib/utils/deviceType';
 
 export const DocxGenerator = {
   async generateOrderReport(orden, equipos = []) {
@@ -29,7 +30,7 @@ export const DocxGenerator = {
       new Paragraph({
         children: [
           new TextRun({ text: 'Diagnóstico Técnico: ', bold: true }),
-          new TextRun({ text: eq.texto_diagnostico || (eq.reparacion_rechazada ? `Reparación Rechazada: ${eq.motivo_rechazo || ''}` : 'Revisión y calibración RF') }),
+          new TextRun({ text: eq.reparacion_rechazada ? `Reparación Rechazada: ${eq.motivo_rechazo || ''}` : obtenerTextoDiagnosticoEquipo(eq) }),
         ],
       }),
     ]);
