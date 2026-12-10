@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useMemo, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   DollarSign, Wrench, ShieldCheck, AlertCircle, Plus, Trash2,
   FileText, Clock, Calendar, CheckSquare, Sparkles, ShieldAlert,
-  Info, Check, ChevronRight, Lock, Radio
+  Info, Check, ChevronRight, Lock, Radio, Layers
 } from 'lucide-react';
 import EquipmentTabs from '@/components/orders/EquipmentTabs';
 import RepuestoCombobox from '@/components/common/RepuestoCombobox';
@@ -18,7 +18,11 @@ import {
 import {
   generarDescripcionServicio,
   getDescripcionEfectiva,
-  DEFAULT_GENERIC_SERVICE_DESCRIPTION
+  DEFAULT_GENERIC_SERVICE_DESCRIPTION,
+  agruparAccesoriosCotizados,
+  getDeviceFullLabel,
+  formatEquipoHeaderWithSerial,
+  serializeEquipoMetadata
 } from '@/lib/utils/deviceType';
 
 const GARANTIA_OPTIONS = [
@@ -55,6 +59,7 @@ export default function Step3Budget({
 }) {
   const isTecnico = (userRole || currentUser?.rol) === 'TECNICO';
   const moneda = normalizeCurrency(formData.moneda || 'BOB');
+  const [agruparLote, setAgruparLote] = useState(true);
 
   // Inicializar condiciones comerciales si no existen
   const condiciones = useMemo(() => {
@@ -175,83 +180,79 @@ export default function Step3Budget({
     }, 0);
   }, [formData.equipos]);
 
-  // Cálculo de Subtotal 2 (Accesorios de todos los equipos)
-  const todosAccesorios = useMemo(() => {
-    const list = [];
-    formData.equipos.forEach((eq, eqIdx) => {
-      // Repuestos cotizados en Fase 2
-      (eq.repuestos || []).forEach((rep, repIdx) => {
-        if (rep.se_reemplaza) {
-          list.push({
-            id: `rep-${eqIdx}-${repIdx}`,
-            equipoIdx: eqIdx,
-            equipoNombre: `${eq.marca} ${eq.modelo || `Eq. ${eqIdx + 1}`}`,
-            nombre: rep.nombre || 'Repuesto / Accesorio',
-            cantidad: parseInt(rep.cantidad, 10) || 1,
-            precio: parseFloat(rep.precio) || 0,
-            es_opcional: Boolean(rep.es_opcional)
-          });
-        }
-      });
+  // Cálculo de Subtotal 2 (Accesorios obligatorios vs opcionales, con agrupación por modelo/cantidad)
+  const {
+    todos: todosAccesorios,
+    obligatorios: accesoriosObligatorios,
+    opcionales: accesoriosOpcionales,
+    subtotalObligatorios: subtotal2,
+    subtotalOpcionales
+  } = useMemo(() => {
+    return agruparAccesoriosCotizados(formData.equipos, moneda, { agrupar: agruparLote });
+  }, [formData.equipos, moneda, agruparLote]);
 
-      // Si la antena fue sugerida para reemplazo en Fase 1
-      if (eq.antenaEstado === 'REEMPLAZO' && !(eq.repuestos || []).some(r => r.nombre?.toLowerCase().includes('antena'))) {
-        list.push({
-          id: `ant-${eqIdx}`,
-          equipoIdx: eqIdx,
-          equipoNombre: `${eq.marca} ${eq.modelo || `Eq. ${eqIdx + 1}`}`,
-          nombre: `Antena ${eq.banda || 'VHF'} (${eq.antenaModelo || 'Original'})`,
-          cantidad: 1,
-          precio: moneda === 'USD' ? 25 : 175,
-          es_opcional: true,
-          origen: 'fase1'
-        });
-      }
-
-      // Si la batería fue sugerida para reemplazo en Fase 1 o baja carga
-      if ((eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) && !(eq.repuestos || []).some(r => r.nombre?.toLowerCase().includes('bater'))) {
-        list.push({
-          id: `bat-${eqIdx}`,
-          equipoIdx: eqIdx,
-          equipoNombre: `${eq.marca} ${eq.modelo || `Eq. ${eqIdx + 1}`}`,
-          nombre: `Batería Li-Ion ${eq.bateriaModelo || 'Alta Capacidad'}`,
-          cantidad: 1,
-          precio: moneda === 'USD' ? 55 : 380,
-          es_opcional: false,
-          origen: 'fase1'
-        });
-      }
-    });
-    return list;
-  }, [formData.equipos, moneda]);
-
-  // Actualizar un accesorio en la lista
+  // Actualizar un accesorio o grupo en la lista
   const handleUpdateAccesorio = (accItem, field, value) => {
     if (isTecnico) return;
-    const eq = formData.equipos[accItem.equipoIdx];
-    if (!eq) return;
+    const origenes = Array.isArray(accItem.origenItems) && accItem.origenItems.length > 0
+      ? accItem.origenItems
+      : [accItem];
 
-    const repuestos = [...(eq.repuestos || [])];
-    const repIndex = repuestos.findIndex(r => r.nombre === accItem.nombre);
+    const parsedVal = field === 'precio'
+      ? Math.max(0, parseFloat(value) || 0)
+      : (field === 'cantidad' ? Math.max(1, parseInt(value, 10) || 1) : value);
 
-    if (repIndex >= 0) {
-      repuestos[repIndex] = {
-        ...repuestos[repIndex],
-        [field]: field === 'precio' || field === 'cantidad' ? parseFloat(value) || 0 : value
-      };
-      updateEquipo(accItem.equipoIdx, { repuestos });
+    const nextEquipos = (formData.equipos || []).map(eq => ({
+      ...eq,
+      repuestos: [...(eq.repuestos || [])]
+    }));
+
+    if (field === 'cantidad' && origenes.length > 1) {
+      // Si está agrupado entre múltiples equipos y se edita la cantidad total, ajustar en el primer origen
+      const sumOtros = origenes.slice(1).reduce((s, o) => s + (Math.max(1, parseInt(o.cantidad, 10) || 1)), 0);
+      const first = origenes[0];
+      const eq = nextEquipos[first.equipoIdx];
+      if (eq) {
+        const cantFirst = Math.max(1, parsedVal - sumOtros);
+        if (first.repIndex >= 0 && eq.repuestos[first.repIndex]) {
+          eq.repuestos[first.repIndex] = { ...eq.repuestos[first.repIndex], cantidad: cantFirst };
+        }
+      }
     } else {
-      // Si era sugerencia de Fase 1, se integra a repuestos de Fase 2
-      const nuevoRep = {
-        nombre: accItem.nombre,
-        cantidad: accItem.cantidad,
-        precio: accItem.precio,
-        se_reemplaza: true,
-        es_opcional: accItem.es_opcional,
-        [field]: field === 'precio' || field === 'cantidad' ? parseFloat(value) || 0 : value
-      };
-      updateEquipo(accItem.equipoIdx, { repuestos: [...repuestos, nuevoRep] });
+      origenes.forEach((origin) => {
+        const eq = nextEquipos[origin.equipoIdx];
+        if (!eq) return;
+
+        if (origin.repIndex >= 0 && eq.repuestos[origin.repIndex]) {
+          eq.repuestos[origin.repIndex] = {
+            ...eq.repuestos[origin.repIndex],
+            [field]: parsedVal
+          };
+        } else {
+          const repIndex = eq.repuestos.findIndex(r => (r.nombre || '').trim() === origin.nombre);
+          if (repIndex >= 0) {
+            eq.repuestos[repIndex] = {
+              ...eq.repuestos[repIndex],
+              [field]: parsedVal
+            };
+          } else {
+            // Si era sugerencia de Fase 1, se integra a repuestos
+            eq.repuestos.push({
+              id: origin.id || `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              nombre: origin.nombre,
+              repuesto_sugerido: origin.modeloRef || '',
+              cantidad: origin.cantidad || 1,
+              precio: origin.precio || 0,
+              se_reemplaza: true,
+              es_opcional: Boolean(origin.es_opcional),
+              [field]: parsedVal
+            });
+          }
+        }
+      });
     }
+
+    updateForm({ equipos: nextEquipos });
   };
 
   // Añadir un repuesto o accesorio directamente desde el catálogo interactivo
@@ -276,11 +277,13 @@ export default function Step3Budget({
       repuestos.push({
         id: `rep-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
         nombre: item.nombre,
+        repuesto_sugerido: item.modelo_compatible || item.nombre,
         categoria: item.categoria || 'Repuestos',
         cantidad: 1,
         precio: precio,
         se_reemplaza: true,
         es_opcional: false,
+        es_manual: true,
         modelo_compatible: item.modelo_compatible || ''
       });
     }
@@ -288,31 +291,62 @@ export default function Step3Budget({
     updateEquipo(activeEquipoIndex, { repuestos });
   };
 
-  // Eliminar un accesorio cotizado
+  // Eliminar un accesorio cotizado (borrado real de Fase 2/3 en estado, localStorage y Supabase)
   const handleEliminarAccesorio = (accItem) => {
     if (isTecnico) return;
-    const eq = formData.equipos[accItem.equipoIdx];
-    if (!eq) return;
+    const origenes = Array.isArray(accItem.origenItems) && accItem.origenItems.length > 0
+      ? accItem.origenItems
+      : [accItem];
 
-    const repuestos = (eq.repuestos || []).filter(r => r.nombre !== accItem.nombre);
-    const updates = { repuestos };
-    if (accItem.nombre.toLowerCase().includes('antena') && eq.antenaEstado === 'REEMPLAZO') {
-      updates.antenaEstado = 'OPERATIVA';
-    }
-    if (accItem.nombre.toLowerCase().includes('bater') && eq.bateriaEstado === 'REEMPLAZO') {
-      updates.bateriaEstado = 'OPERATIVA';
-    }
-    updateEquipo(accItem.equipoIdx, updates);
+    // Agrupar índices a borrar por equipoIdx
+    const removalsByEq = new Map();
+    origenes.forEach((origin) => {
+      if (!removalsByEq.has(origin.equipoIdx)) {
+        removalsByEq.set(origin.equipoIdx, []);
+      }
+      removalsByEq.get(origin.equipoIdx).push(origin);
+    });
+
+    const nextEquipos = (formData.equipos || []).map((eq, eqIdx) => {
+      const toRemove = removalsByEq.get(eqIdx);
+      if (!toRemove || toRemove.length === 0) return eq;
+
+      const idxSet = new Set(toRemove.map(o => o.repIndex).filter(idx => idx >= 0));
+      const nameSet = new Set(toRemove.filter(o => o.repIndex < 0).map(o => o.nombre));
+
+      const filteredRepuestos = (eq.repuestos || []).filter((r, rIdx) => {
+        if (idxSet.has(rIdx)) return false;
+        if (nameSet.has(r.nombre)) return false;
+        return true;
+      });
+
+      const updatedEq = {
+        ...eq,
+        repuestos: filteredRepuestos
+      };
+
+      toRemove.forEach((o) => {
+        const nLow = (o.nombre || '').toLowerCase();
+        if (nLow.includes('anten')) {
+          updatedEq.antenaEstado = 'OPERATIVA';
+          updatedEq.antena_estado = 'OPERATIVA';
+          updatedEq.antena_omitida_cotizacion = true;
+        }
+        if (nLow.includes('bater')) {
+          updatedEq.bateriaEstado = 'OPERATIVA';
+          updatedEq.bateria_estado = 'OPERATIVA';
+          updatedEq.bateria_omitida_cotizacion = true;
+        }
+      });
+
+      updatedEq.notas_adicionales = serializeEquipoMetadata(updatedEq);
+      return updatedEq;
+    });
+
+    updateForm({ equipos: nextEquipos });
   };
 
-  // Subtotal 2 de accesorios (suma todos los accesorios cotizados)
-  const subtotal2 = useMemo(() => {
-    return todosAccesorios.reduce((sum, item) => {
-      return sum + (item.cantidad * item.precio);
-    }, 0);
-  }, [todosAccesorios]);
-
-  // Sumatoria total general
+  // Sumatoria total general (excluye estrictamente ítems opcionales)
   const sumatoriaTotal = useMemo(() => {
     return subtotal1 + subtotal2;
   }, [subtotal1, subtotal2]);
@@ -403,7 +437,7 @@ export default function Step3Budget({
                     Sub total 1: Servicio Técnico y Mano de Obra
                   </h3>
                   <p className="text-xs text-gray-400">
-                    Radio seleccionado: <strong className="text-gray-700">{equipo.marca} {equipo.modelo}</strong> — Serie: <strong className="font-mono text-gray-700">{equipo.serie || equipo.numero_serie || 'S/N'}</strong>
+                    Ítem seleccionado: <strong className="text-gray-700">{formatEquipoHeaderWithSerial(equipo, { includeBand: false })}</strong>
                   </p>
                 </div>
               </div>
@@ -443,7 +477,7 @@ export default function Step3Budget({
                               Radio #{idx + 1}
                             </span>
                             <span className="font-bold text-xs text-gray-900 truncate">
-                              {eqItem.marca} {eqItem.modelo || 'S/M'}
+                              {getDeviceFullLabel(eqItem, idx + 1)}
                             </span>
                           </div>
                           <span className="font-mono text-[11px] text-gray-500 block truncate mt-1">
@@ -612,7 +646,7 @@ export default function Step3Budget({
 
           {/* 3. Desglose de Accesorios y Repuestos (Subtotal 2) */}
           <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200/80 shadow-sm space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <span className="p-2 bg-blue-50 text-blue-600 rounded-xl">
                   <ShieldCheck size={18} />
@@ -622,10 +656,23 @@ export default function Step3Budget({
                     Sub total 2: Accesorios y Repuestos Cotizados
                   </h3>
                   <p className="text-xs text-gray-400">
-                    Piezas marcadas para reemplazo en Fase 1 y 2
+                    Piezas de Fase 1/2 y catálogo. Los ítems Opcionales se muestran aparte sin sumarse al total.
                   </p>
                 </div>
               </div>
+
+              {formData.equipos.length > 1 && (
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-700 bg-slate-100 hover:bg-slate-200/70 px-3 py-1.5 rounded-xl border border-slate-200 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={agruparLote}
+                    onChange={(e) => setAgruparLote(e.target.checked)}
+                    className="rounded text-[#E30613] cursor-pointer"
+                  />
+                  <Layers size={14} className="text-[#E30613]" />
+                  <span>Agrupar repetidos</span>
+                </label>
+              )}
             </div>
 
             {/* Buscador Rápido Combobox de Repuestos y Accesorios */}
@@ -637,7 +684,7 @@ export default function Step3Budget({
                     <span>Añadir Accesorio o Repuesto del Catálogo:</span>
                   </label>
                   <span className="text-[11px] text-gray-400 font-medium">
-                    Asignado a: <strong className="text-gray-700">{equipo.marca} {equipo.modelo || `Eq. #${activeEquipoIndex + 1}`}</strong>
+                    Asignado a: <strong className="text-gray-700">{getDeviceFullLabel(equipo, activeEquipoIndex + 1)}</strong>
                   </span>
                 </div>
                 <RepuestoCombobox
@@ -654,57 +701,79 @@ export default function Step3Budget({
               </div>
             ) : (
               <div className="space-y-3">
+                {/* Encabezado tipo tabla en desktop */}
+                <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-3 text-[10px] font-black uppercase tracking-wider text-gray-400">
+                  <div className="col-span-5">Descripción / Modelo</div>
+                  <div className="col-span-2 text-center">Cantidad</div>
+                  <div className="col-span-2 text-right">Precio Unit.</div>
+                  <div className="col-span-3 text-right">Subtotal / Acciones</div>
+                </div>
+
                 {todosAccesorios.map((item) => {
                   const itemSubtotal = item.cantidad * item.precio;
                   return (
                     <div
-                      key={item.id}
-                      className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                      key={`${item.id}-${item.es_opcional ? 'opt' : 'obl'}`}
+                      className={`p-3.5 rounded-2xl border flex flex-col sm:grid sm:grid-cols-12 sm:items-center gap-3 text-xs transition-all ${
+                        item.es_opcional
+                          ? 'bg-amber-50/50 border-amber-200/90'
+                          : 'bg-slate-50 border-slate-200/80'
+                      }`}
                     >
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2">
+                      <div className="sm:col-span-5 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-gray-800 text-sm">{item.nombre}</span>
+                          {item.modeloRef && item.modeloRef.toLowerCase() !== item.nombre.toLowerCase() && (
+                            <span className="text-[10px] font-semibold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                              {item.modeloRef}
+                            </span>
+                          )}
                           {item.es_opcional && (
-                            <span className="text-[10px] font-black text-amber-700 bg-amber-100 px-2 py-0.5 rounded">
-                              Opcional
+                            <span className="text-[10px] font-black text-amber-800 bg-amber-200/70 px-2 py-0.5 rounded">
+                              Opcional (No suma al total)
+                            </span>
+                          )}
+                          {item.agrupado && (
+                            <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                              Agrupado ({item.origenItems?.length} ítems)
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] text-gray-400 block mt-0.5">
-                          Para: {item.equipoNombre}
+                        <span className="text-[11px] text-gray-500 block mt-0.5 truncate">
+                          Para: {(item.equiposLabels || [item.equipoNombre]).join(', ')}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0 flex-wrap">
-                        {/* Cantidad */}
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-gray-400 uppercase font-bold">Cant:</span>
-                          <input
-                            type="number"
-                            min="1"
-                            disabled={isTecnico}
-                            value={item.cantidad}
-                            onChange={(e) => handleUpdateAccesorio(item, 'cantidad', e.target.value)}
-                            className="w-14 px-2 py-1 bg-white border border-slate-200 rounded-lg text-center font-mono font-bold"
-                          />
-                        </div>
+                      {/* Cantidad */}
+                      <div className="sm:col-span-2 flex items-center sm:justify-center gap-1.5">
+                        <span className="sm:hidden text-[10px] text-gray-400 uppercase font-bold">Cant:</span>
+                        <input
+                          type="number"
+                          min="1"
+                          disabled={isTecnico}
+                          value={item.cantidad}
+                          onChange={(e) => handleUpdateAccesorio(item, 'cantidad', e.target.value)}
+                          className="w-16 px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-center font-mono font-bold"
+                        />
+                      </div>
 
-                        {/* Precio Unitario */}
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-gray-400 uppercase font-bold">P.U:</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            disabled={isTecnico}
-                            value={item.precio}
-                            onChange={(e) => handleUpdateAccesorio(item, 'precio', e.target.value)}
-                            className="w-20 px-2 py-1 bg-white border border-slate-200 rounded-lg text-right font-mono font-bold"
-                          />
-                        </div>
+                      {/* Precio Unitario */}
+                      <div className="sm:col-span-2 flex items-center sm:justify-end gap-1.5">
+                        <span className="sm:hidden text-[10px] text-gray-400 uppercase font-bold">P.U:</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          disabled={isTecnico}
+                          value={item.precio}
+                          onChange={(e) => handleUpdateAccesorio(item, 'precio', e.target.value)}
+                          className="w-24 px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-right font-mono font-bold"
+                        />
+                      </div>
 
-                        {/* Checkbox Opcional */}
-                        <label className="flex items-center gap-1.5 text-[11px] text-gray-600 font-medium cursor-pointer">
+                      {/* Opcional + Subtotal + Eliminar */}
+                      <div className="sm:col-span-3 flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
+                        <label className="flex items-center gap-1.5 text-[11px] text-gray-700 font-semibold cursor-pointer">
                           <input
                             type="checkbox"
                             disabled={isTecnico}
@@ -715,18 +784,16 @@ export default function Step3Budget({
                           <span>Opcional</span>
                         </label>
 
-                        {/* Total Línea */}
-                        <span className="font-mono font-black text-gray-900 min-w-[80px] text-right">
+                        <span className={`font-mono font-black min-w-[72px] text-right ${item.es_opcional ? 'text-amber-700' : 'text-gray-900'}`}>
                           {formatCurrency(itemSubtotal, moneda)}
                         </span>
 
-                        {/* Botón Eliminar */}
                         {!isTecnico && (
                           <button
                             type="button"
                             onClick={() => handleEliminarAccesorio(item)}
-                            className="p-1 text-gray-400 hover:text-red-600 rounded-lg transition-colors cursor-pointer"
-                            title="Quitar accesorio cotizado"
+                            className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                            title="Eliminar ítem de la cotización"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -736,11 +803,21 @@ export default function Step3Budget({
                   );
                 })}
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs sm:text-sm font-bold">
-                  <span className="text-gray-500">Sub total 2 Accesorios y Repuestos:</span>
-                  <span className="font-mono text-gray-900 text-base font-black">
-                    {formatCurrency(subtotal2, moneda)}
-                  </span>
+                <div className="pt-3 border-t border-slate-100 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs sm:text-sm font-bold">
+                    <span className="text-gray-600">Sub total 2 Accesorios y Repuestos (Obligatorios):</span>
+                    <span className="font-mono text-gray-900 text-base font-black">
+                      {formatCurrency(subtotal2, moneda)}
+                    </span>
+                  </div>
+                  {subtotalOpcionales > 0 && (
+                    <div className="flex items-center justify-between text-xs font-semibold text-amber-700 bg-amber-50/70 px-3 py-1.5 rounded-xl border border-amber-200/70">
+                      <span>Cotización Opcional / Sugerida ({accesoriosOpcionales.length} ítem(s) — No suma al total):</span>
+                      <span className="font-mono font-bold">
+                        {formatCurrency(subtotalOpcionales, moneda)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -770,6 +847,12 @@ export default function Step3Budget({
                 <span>Sub total 2 (Accesorios/Repuestos):</span>
                 <span className="font-mono font-bold">{formatCurrency(subtotal2, moneda)}</span>
               </div>
+              {subtotalOpcionales > 0 && (
+                <div className="flex justify-between text-amber-300 pt-1 border-t border-white/10">
+                  <span>Cotización Opcional (No incluida):</span>
+                  <span className="font-mono font-bold">{formatCurrency(subtotalOpcionales, moneda)}</span>
+                </div>
+              )}
             </div>
 
             {/* Sumatoria Total */}

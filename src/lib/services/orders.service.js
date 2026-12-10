@@ -19,6 +19,7 @@ const STORAGE_KEY = 'americasis_orders';
 const LEGACY_STORAGE_KEY = 'america_orders_db';
 
 import { UsersService, normalizeEmail } from './users.service.js';
+import { getDeviceType, serializeEquipoMetadata } from '../utils/deviceType.js';
 
 // Almacén en memoria RAM para imágenes de alta resolución en la sesión activa
 const inMemoryOrderImages = new Map();
@@ -599,24 +600,33 @@ export const OrdersService = {
         sizeKb: img.sizeKb || null
       }));
 
+      const tipo = getDeviceType(eq);
+      const isAccSuelto = tipo === 'Accesorio Suelto';
+      const rawSerie = (eq.serie || eq.numero_serie || '').toUpperCase().trim();
+      const finalSerie = rawSerie || (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+      const notasMeta = serializeEquipoMetadata({ ...eq, tipo_dispositivo: eq.tipo_dispositivo || tipo });
+
       return {
         ...eq,
         id: eq.id || `eq-${Date.now()}-${i}`,
         tempId: eq.tempId || eq.id || `eq-${Date.now()}-${i}`,
         orden_indice: i + 1,
+        tipo_dispositivo: eq.tipo_dispositivo || tipo,
+        tipoDispositivo: eq.tipoDispositivo || eq.tipo_dispositivo || tipo,
         marca: eq.marca || 'Motorola',
         modelo: eq.modelo || '',
-        numero_serie: (eq.serie || eq.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-        serie: (eq.serie || eq.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-        banda: eq.banda || 'VHF',
+        numero_serie: finalSerie,
+        serie: finalSerie,
+        banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
         falla_declarada_cliente: eq.falla_declarada_cliente || '',
         costo_servicio: parseFloat(eq.costo_servicio) || 0,
         descripcion_servicio: eq.descripcion_servicio || 'Mantenimiento preventivo y calibración RF',
         reparacion_rechazada: Boolean(eq.reparacion_rechazada),
         motivo_rechazo: eq.motivo_rechazo || null,
         texto_diagnostico: eq.texto_diagnostico || '',
-        notas_adicionales: eq.notas_adicionales || '',
-        accesorios: accs,
+        notas_adicionales: notasMeta,
+        accesorios: isAccSuelto ? [] : accs,
+        accesoriosRecepcion: isAccSuelto ? {} : (eq.accesoriosRecepcion || {}),
         fallas: eq.fallas || [],
         repuestos: eq.repuestos || [],
         imagenes: safeImagenes,
@@ -1021,7 +1031,7 @@ export const OrdersService = {
     }, 0);
 
     const subtotal2 = monto_subtotal_accesorios !== undefined ? monto_subtotal_accesorios : (equipos || []).reduce((sum, eq) => {
-      return sum + (eq.repuestos || []).filter(r => r.se_reemplaza).reduce((s, r) => {
+      return sum + (eq.repuestos || []).filter(r => r.se_reemplaza && !r.es_opcional).reduce((s, r) => {
         return s + ((parseInt(r.cantidad, 10) || 1) * (parseFloat(r.precio) || 0));
       }, 0);
     }, 0);
@@ -1033,12 +1043,14 @@ export const OrdersService = {
       const costo = parseFloat(eq.costo_servicio) || 0;
       const desc = eq.descripcion_servicio || '';
       const diag = eq.texto_diagnostico || '';
+      const notasMeta = serializeEquipoMetadata(eq);
       return {
         ...eq,
         costo_servicio: costo,
         descripcion_servicio: desc,
         descripcion_servicio_manual: Boolean(eq.descripcion_servicio_manual),
-        texto_diagnostico: diag
+        texto_diagnostico: diag,
+        notas_adicionales: notasMeta
       };
     });
 
@@ -1140,22 +1152,31 @@ export const OrdersService = {
         ? eq.imagenesDiagnostico
         : (Array.isArray(eq.imagenesInternas) ? eq.imagenesInternas : (prev.imagenesDiagnostico || prev.imagenesInternas || []));
 
+      const tipo = getDeviceType(eq);
+      const isAccSuelto = tipo === 'Accesorio Suelto';
+      const rawSerie = (eq.serie || eq.numero_serie || prev.numero_serie || '').toUpperCase().trim();
+      const finalSerie = rawSerie || (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+      const notasMeta = serializeEquipoMetadata({ ...prev, ...eq, tipo_dispositivo: eq.tipo_dispositivo || tipo });
+
       return {
         ...prev,
         ...eq,
         id: eq.id || prev.id || `eq-${Date.now()}-${i}`,
         tempId: eq.tempId || prev.tempId || eq.id || prev.id,
         orden_indice: i + 1,
+        tipo_dispositivo: eq.tipo_dispositivo || tipo,
+        tipoDispositivo: eq.tipoDispositivo || eq.tipo_dispositivo || tipo,
         marca: eq.marca || prev.marca || 'Motorola',
         modelo: eq.modelo || prev.modelo || '',
-        numero_serie: (eq.serie || eq.numero_serie || prev.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-        serie: (eq.serie || eq.numero_serie || prev.serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-        banda: eq.banda || prev.banda || 'VHF',
+        numero_serie: finalSerie,
+        serie: finalSerie,
+        banda: isAccSuelto ? 'OTRA' : (eq.banda || prev.banda || 'VHF'),
         falla_declarada_cliente: eq.falla_declarada_cliente || prev.falla_declarada_cliente || '',
         costo_servicio: eq.costo_servicio !== undefined ? eq.costo_servicio : (prev.costo_servicio !== undefined ? prev.costo_servicio : 150),
         descripcion_servicio: eq.descripcion_servicio || prev.descripcion_servicio || 'Mantenimiento preventivo y calibración RF',
-        accesorios: accs,
-        accesoriosRecepcion: (eq.accesoriosRecepcion && Object.keys(eq.accesoriosRecepcion).length > 0) ? eq.accesoriosRecepcion : (prev.accesoriosRecepcion || {}),
+        notas_adicionales: notasMeta,
+        accesorios: isAccSuelto ? [] : accs,
+        accesoriosRecepcion: isAccSuelto ? {} : ((eq.accesoriosRecepcion && Object.keys(eq.accesoriosRecepcion).length > 0) ? eq.accesoriosRecepcion : (prev.accesoriosRecepcion || {})),
         fallas: eq.fallas || prev.fallas || [],
         repuestos: eq.repuestos || prev.repuestos || [],
         imagenes: imgs,

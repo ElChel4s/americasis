@@ -23,10 +23,13 @@ import {
 } from './currencyFormat.js';
 import {
   formatEquipmentReceptionText,
+  getDeviceType,
   getDevicePrefix,
   getDeviceFullLabel,
+  formatEquipoHeaderWithSerial,
   getDescripcionEfectiva,
-  obtenerLineasDiagnosticoEquipo
+  obtenerLineasDiagnosticoEquipo,
+  agruparAccesoriosCotizados
 } from './deviceType.js';
 
 function resolveImageUrl(img) {
@@ -165,9 +168,13 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
   const moneda = normalizeCurrency(formData.moneda || 'BOB');
   const numeroOrden = safeStr(formData.ordenServicio || formData.numero_orden || (formData.id ? String(formData.id) : '001'));
   const cliente = safeStr(formData.cliente || formData.razon_social || 'CLIENTE MOSTRADOR').toUpperCase();
-  const condiciones = formData.condiciones || {};
-  const tecnicoFirmanteNombre = safeStr(condiciones.tecnicoFirmanteNombre || formData.tecnicoNombre || formData.tecnico_nombre_manual || (currentUser?.rol === 'TECNICO' ? currentUser.nombre_completo : 'Ramiro Condori'));
-  const tecnicoFirmanteCargo = safeStr(condiciones.tecnicoFirmanteCargo || 'Técnico Especialista RF');
+  const condiciones = formData.condiciones || formData.condiciones_comerciales_json || {};
+  const firmaIzquierdaTexto = condiciones.firmaIzquierda !== undefined && condiciones.firmaIzquierda !== null
+    ? safeStr(condiciones.firmaIzquierda)
+    : 'Servicio Técnico América Sis';
+  const firmaDerechaTexto = condiciones.firmaDerecha !== undefined && condiciones.firmaDerecha !== null
+    ? safeStr(condiciones.firmaDerecha)
+    : 'Técnico 1 América Sis';
 
   const fechaActual = new Date().toLocaleDateString('es-BO', {
     day: 'numeric',
@@ -175,54 +182,18 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
     year: 'numeric'
   });
 
-  // Cálculo de Subtotal 1 y 2
+  // Cálculo de Subtotal 1 y 2 (excluye estrictamente opcionales y agrupa repetidos)
   const subtotal1 = (formData.equipos || []).reduce((acc, eq) => {
     if (eq.reparacion_rechazada && !eq.no_autorizo_revision) return acc;
     return acc + (parseFloat(eq.costo_servicio) || 0);
   }, 0);
 
-  const accesoriosList = [];
-  (formData.equipos || []).forEach((eq, eqIdx) => {
-    (eq.repuestos || []).forEach((r) => {
-      if (r.se_reemplaza) {
-        accesoriosList.push({
-          equipoIdx: eqIdx,
-          equipoNombre: `${safeStr(eq.marca || 'Radio')} ${safeStr(eq.modelo || `Eq. ${eqIdx + 1}`)}`,
-          nombre: safeStr(r.nombre || r.descripcion || 'Repuesto'),
-          cantidad: parseInt(r.cantidad, 10) || 1,
-          precio: parseFloat(r.precio) || 0,
-          es_opcional: Boolean(r.es_opcional)
-        });
-      }
-    });
+  const {
+    obligatorios: accesoriosList,
+    opcionales: accesoriosOpcionales,
+    subtotalObligatorios: subtotal2
+  } = agruparAccesoriosCotizados(formData.equipos, moneda, { agrupar: true });
 
-    if (eq.antenaEstado === 'REEMPLAZO' && !(eq.repuestos || []).some((r) => r.nombre?.toLowerCase().includes('antena'))) {
-      accesoriosList.push({
-        equipoIdx: eqIdx,
-        equipoNombre: `${safeStr(eq.marca)} ${safeStr(eq.modelo || `Eq. ${eqIdx + 1}`)}`,
-        nombre: `Antena ${safeStr(eq.banda || 'VHF')} (${safeStr(eq.antenaModelo || 'Original')})`,
-        cantidad: 1,
-        precio: moneda === 'USD' ? 25 : 175,
-        es_opcional: true
-      });
-    }
-
-    if (
-      (eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) &&
-      !(eq.repuestos || []).some((r) => r.nombre?.toLowerCase().includes('bater'))
-    ) {
-      accesoriosList.push({
-        equipoIdx: eqIdx,
-        equipoNombre: `${safeStr(eq.marca)} ${safeStr(eq.modelo || `Eq. ${eqIdx + 1}`)}`,
-        nombre: `Batería Li-Ion ${safeStr(eq.bateriaModelo || 'Alta Capacidad')}`,
-        cantidad: 1,
-        precio: moneda === 'USD' ? 55 : 380,
-        es_opcional: false
-      });
-    }
-  });
-
-  const subtotal2 = accesoriosList.reduce((acc, a) => acc + (a.cantidad * a.precio), 0);
   const totalGeneral = subtotal1 + subtotal2;
 
   // Helper para crear fila alineada (izq / der) con anchos de celda estandarizados en porcentaje
@@ -299,6 +270,7 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
       spacing: { after: 150 }
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
         new TextRun({
           text: 'Atendiendo a su requerimiento, le enviamos el informe técnico de la Orden de Servicio.',
@@ -338,6 +310,7 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
     paragraphs.push(
       new Paragraph({
         bullet: { level: 0 },
+        alignment: AlignmentType.JUSTIFIED,
         children: [
           new TextRun({
             text: safeStr(lineText),
@@ -364,13 +337,14 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
   );
 
   (formData.equipos || []).forEach((eq, idx) => {
-    const prefix = getDevicePrefix(eq);
+    const isAccSuelto = getDeviceType(eq) === 'Accesorio Suelto';
+    const headerDiag = formatEquipoHeaderWithSerial(eq, { includeBand: !isAccSuelto });
     paragraphs.push(
       new Paragraph({
         spacing: { before: 150, after: 80 },
         children: [
           new TextRun({
-            text: `[${idx + 1}]. ${prefix} ${safeStr(eq.marca || 'Motorola')} ${safeStr(eq.modelo || 'Radio')} ${safeStr(eq.banda || 'VHF')} – Serie: ${safeStr(eq.serie || eq.numero_serie || 'S/N')}, se realizó la revisión general del equipo:`,
+            text: `[${idx + 1}]. ${safeStr(headerDiag)}, ${isAccSuelto ? 'se realizó la revisión general:' : 'se realizó la revisión general del equipo:'}`,
             bold: true,
             size: 21
           })
@@ -381,10 +355,11 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
     if (eq.reparacion_rechazada) {
       paragraphs.push(
         new Paragraph({
+          alignment: AlignmentType.JUSTIFIED,
           children: [
             new TextRun({
               text: `NOTA: EQUIPO NO REPARADO NO AUTORIZADO POR EL CLIENTE, REPARACION COTIZADA ${formatCurrency(eq.costo_servicio || condiciones.costoRevision, moneda)}, SI SE DESEA REPARAR EL EQUIPO, SE DEBE ACTUALIZAR EL PRECIO.`,
-              bold: true,
+              bold: false,
               color: 'E30613',
               size: 20
             })
@@ -392,17 +367,18 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         })
       );
     } else {
-      // Prioridad exclusiva: usar únicamente el texto limpio (sin guiones redundantes) para que Word pinte solo el punto de viñeta (•)
+      // Prioridad exclusiva: usar únicamente el texto limpio (sin negritas excesivas y justificado)
       const lineasDiag = obtenerLineasDiagnosticoEquipo(eq);
       lineasDiag.forEach((linea) => {
         paragraphs.push(
           new Paragraph({
             bullet: { level: 0 },
+            alignment: AlignmentType.JUSTIFIED,
             spacing: { before: 40, after: 40 },
             children: [
               new TextRun({
                 text: safeStr(linea),
-                bold: true,
+                bold: false,
                 size: 20
               })
             ]
@@ -444,17 +420,20 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
       paragraphs.push(
         new Paragraph({
           bullet: { level: 0 },
-          children: [new TextRun({ text: safeStr(c), size: 20 })]
+          alignment: AlignmentType.JUSTIFIED,
+          children: [new TextRun({ text: safeStr(c), bold: false, size: 20 })]
         })
       );
     });
 
     paragraphs.push(
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         children: [
           new TextRun({
             text: 'Confirmarnos si se procede con el servicio técnico indicado.',
             italics: true,
+            bold: false,
             size: 20
           })
         ],
@@ -478,9 +457,11 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         ]
       }),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         children: [
           new TextRun({
             text: safeStr(condiciones.notasObservaciones.trim()),
+            bold: false,
             size: 20
           })
         ],
@@ -517,15 +498,16 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
   (formData.equipos || []).forEach((eq) => {
     const costo = parseFloat(eq.costo_servicio) || 0;
     const desc = getDescripcionEfectiva(eq);
-    const prefix = getDevicePrefix(eq);
+    const headerCosto = formatEquipoHeaderWithSerial(eq, { includeBand: false });
 
     paragraphs.push(
       createDottedLine(
-        `${prefix} ${safeStr(eq.marca || 'Radio')} ${safeStr(eq.modelo)} – Serie: ${safeStr(eq.serie || eq.numero_serie || 'S/N')}`,
+        headerCosto,
         formatCurrency(costo, moneda),
         true
       ),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         children: [
           new TextRun({
             text: safeStr(desc),
@@ -540,8 +522,6 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
 
   // REGLA DE NEGOCIO: Condición Dinámica de Sumatoria Total
   if (subtotal2 === 0) {
-    // Si la orden NO tiene accesorios ni repuestos cotizados:
-    // Mostrar ÚNICAMENTE: TOTAL SERVICIO TÉCNICO: [Monto]
     paragraphs.push(
       new Paragraph({ spacing: { before: 150 } }),
       createDottedLine(
@@ -550,18 +530,18 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         true
       ),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { before: 100 },
         children: [
           new TextRun({
             text: safeStr(getImporteLiteral(subtotal1, moneda)),
-            bold: true,
+            bold: false,
             size: 20
           })
         ]
       })
     );
   } else {
-    // Si existen repuestos cotizados (> 0), mostrar Subtotal 1, Subtotal 2 y SUMATORIA TOTAL
     paragraphs.push(
       createDottedLine(
         'Sub total 1 Servicio técnico ...................................................',
@@ -570,7 +550,7 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
       )
     );
 
-    // Bloque 2: Accesorios y Repuestos Cotizados
+    // Bloque 2: Accesorios y Repuestos Cotizados Obligatorios
     paragraphs.push(
       new Paragraph({
         spacing: { before: 150, after: 50 },
@@ -580,10 +560,10 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
 
     accesoriosList.forEach((acc) => {
       const itemSubtotal = acc.cantidad * acc.precio;
-      const opcText = acc.es_opcional ? ' [Opcional]' : '';
+      const modText = acc.modeloRef && acc.modeloRef.toLowerCase() !== acc.nombre.toLowerCase() ? ` - ${safeStr(acc.modeloRef)}` : '';
       paragraphs.push(
         createDottedLine(
-          `${safeStr(acc.nombre)} (${acc.cantidad} Unid X ${formatCurrency(acc.precio, moneda)} c/u)${opcText}`,
+          `${safeStr(acc.nombre)}${modText} (${acc.cantidad} Unid X ${formatCurrency(acc.precio, moneda)} c/u)`,
           formatCurrency(itemSubtotal, moneda),
           false
         )
@@ -607,31 +587,11 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         true
       ),
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         spacing: { before: 100 },
         children: [
           new TextRun({
             text: safeStr(getImporteLiteral(totalGeneral, moneda)),
-            bold: true,
-            size: 20
-          })
-        ]
-      })
-    );
-  }
-
-  // Nota cambiaria si USD: Texto regular normal, SOLO la palabra 'Nota:' en negrita
-  if (moneda === 'USD') {
-    paragraphs.push(
-      new Paragraph({
-        spacing: { before: 100 },
-        children: [
-          new TextRun({
-            text: 'Nota: ',
-            bold: true,
-            size: 20
-          }),
-          new TextRun({
-            text: '“Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente”.',
             bold: false,
             size: 20
           })
@@ -640,7 +600,52 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
     );
   }
 
-  // SECCIÓN 5: TÉRMINOS COMERCIALES Y POLÍTICAS (Tipografía limpia, regular 10pt, negrita solo en viñetas)
+  // Bloque 3: Cotización Opcional / Sugerida (separado, no suma al total obligatorio)
+  if (accesoriosOpcionales.length > 0) {
+    paragraphs.push(
+      new Paragraph({
+        spacing: { before: 180, after: 60 },
+        children: [
+          new TextRun({
+            text: 'Cotización Opcional / Sugerida (No incluida en el total):',
+            bold: true,
+            size: 21
+          })
+        ]
+      })
+    );
+
+    accesoriosOpcionales.forEach((acc) => {
+      const itemSubtotal = acc.cantidad * acc.precio;
+      const modText = acc.modeloRef && acc.modeloRef.toLowerCase() !== acc.nombre.toLowerCase() ? ` - ${safeStr(acc.modeloRef)}` : '';
+      paragraphs.push(
+        createDottedLine(
+          `• ${safeStr(acc.nombre)}${modText} (${acc.cantidad} Unid X ${formatCurrency(acc.precio, moneda)} c/u)`,
+          formatCurrency(itemSubtotal, moneda),
+          false
+        )
+      );
+    });
+  }
+
+  // Nota cambiaria si USD: texto regular justificado
+  if (moneda === 'USD') {
+    paragraphs.push(
+      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 100 },
+        children: [
+          new TextRun({
+            text: 'Nota: “Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente”.',
+            bold: false,
+            size: 20
+          })
+        ]
+      })
+    );
+  }
+
+  // SECCIÓN 5: TÉRMINOS COMERCIALES Y POLÍTICAS (Sin negritas en cuerpo y con alineación justificada)
   paragraphs.push(
     new Paragraph({
       spacing: { before: 250 },
@@ -654,33 +659,33 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Forma de pago: ', bold: true, size: 20 }),
-        new TextRun({ text: 'Al contado.', size: 20 })
+        new TextRun({ text: '• Forma de pago: Al contado.', bold: false, size: 20 })
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Vigencia de informe: ', bold: true, size: 20 }),
-        new TextRun({ text: `${condiciones.diasVigencia || 5} días para su aprobación a partir de la fecha de entrega del presente informe.`, size: 20 })
+        new TextRun({ text: `• Vigencia de informe: ${condiciones.diasVigencia || 5} días para su aprobación a partir de la fecha de entrega del presente informe.`, bold: false, size: 20 })
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Accesorios y repuestos: ', bold: true, size: 20 }),
-        new TextRun({ text: 'Disponibles en Stock, salvo ventas sin previo aviso.', size: 20 })
+        new TextRun({ text: '• Accesorios y repuestos: Disponibles en Stock, salvo ventas sin previo aviso.', bold: false, size: 20 })
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Entrega de equipos reparados: ', bold: true, size: 20 }),
-        new TextRun({ text: `${safeStr(condiciones.tiempoEntrega || '1 a 2 semanas')}, posterior al día de la autorización por escrito del presente informe.`, size: 20 })
+        new TextRun({ text: `• Entrega de equipos reparados: ${safeStr(condiciones.tiempoEntrega || '1 a 2 semanas')}, posterior al día de la autorización por escrito del presente informe.`, bold: false, size: 20 })
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Garantía de la reparación: ', bold: true, size: 20 }),
-        new TextRun({ text: `${safeStr(condiciones.textoGarantia || '5 días calendario a partir de la entrega para verificación operativa.')}`, size: 20 })
+        new TextRun({ text: `• Garantía de la reparación: ${safeStr(condiciones.textoGarantia || '5 días calendario a partir de la entrega para verificación operativa.')}`, bold: false, size: 20 })
       ]
     })
   );
@@ -688,9 +693,9 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
   if (condiciones.incluirGarantiaBaterias) {
     paragraphs.push(
       new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
         children: [
-          new TextRun({ text: '• Tiempo de prueba de baterías: ', bold: true, size: 20 }),
-          new TextRun({ text: 'Las baterías nuevas cuentan con 3 meses de garantía por defectos de fábrica.', size: 20 })
+          new TextRun({ text: '• Tiempo de prueba de baterías: Las baterías nuevas cuentan con 3 meses de garantía por defectos de fábrica.', bold: false, size: 20 })
         ]
       })
     );
@@ -698,15 +703,15 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
 
   paragraphs.push(
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Cuenta de cheque: ', bold: true, size: 20 }),
-        new TextRun({ text: 'Para pagos con cheque, este debe ser girado a nombre de: AMERICA SISTEMAS DE COMUNICACIÓN KEMLO SRL', size: 20 })
+        new TextRun({ text: '• Cuenta de cheque: Para pagos con cheque, este debe ser girado a nombre de: AMERICA SISTEMAS DE COMUNICACIÓN KEMLO SRL', bold: false, size: 20 })
       ]
     }),
     new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
       children: [
-        new TextRun({ text: '• Penalidad por no autorización: ', bold: true, size: 20 }),
-        new TextRun({ text: safeStr(getRevisionCostText(condiciones.costoRevision, moneda)), size: 20 })
+        new TextRun({ text: `• Penalidad por no autorización: ${safeStr(getRevisionCostText(condiciones.costoRevision, moneda))}`, bold: false, size: 20 })
       ]
     }),
     ...(condiciones.incluirPoliticasGenerales !== false
@@ -715,15 +720,32 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
             spacing: { before: 150 },
             children: [
               new TextRun({
-                text: 'CONDICIONES Y POLÍTICAS GENERALES DE LA EMPRESA:\n',
+                text: 'CONDICIONES Y POLÍTICAS GENERALES DE LA EMPRESA:',
                 bold: true,
                 size: 20
-              }),
+              })
+            ]
+          }),
+          new Paragraph({
+            alignment: AlignmentType.JUSTIFIED,
+            spacing: { before: 60 },
+            children: [
               new TextRun({
                 text:
-                  'SERVICIOS - Toda cotización de servicios, como ser instalaciones, servicio técnico, revisiones, reparaciones, mantenimientos, etc., son solo una estimación del precio por servicio y no el precio final, el cual variará de acuerdo a la particularidad de cada servicio.\n' +
-                  'Se debe tomar en cuenta que en cada servicio se debe realizar las pruebas operativas, de los equipos y posteriormente se pueden requerir más cambios de repuestos u accesorios, que serán cobrados de forma adicional.\n\n' +
-                  'Sin otro particular, me despido.',
+                  'SERVICIOS - Toda cotización de servicios, como ser instalaciones, servicio técnico, revisiones, reparaciones, mantenimientos, etc., son solo una estimación del precio por servicio y no el precio final, el cual variará de acuerdo a la particularidad de cada servicio. Se debe tomar en cuenta que en cada servicio se debe realizar las pruebas operativas de los equipos y posteriormente se pueden requerir más cambios de repuestos u accesorios, que serán cobrados de forma adicional.',
+                bold: false,
+                size: 19
+              })
+            ]
+          }),
+          new Paragraph({
+            alignment: AlignmentType.JUSTIFIED,
+            spacing: { before: 80 },
+            children: [
+              new TextRun({
+                text: 'Sin otro particular, me despido.',
+                italics: true,
+                bold: false,
                 size: 19
               })
             ]
@@ -731,11 +753,13 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         ]
       : [
           new Paragraph({
+            alignment: AlignmentType.JUSTIFIED,
             spacing: { before: 150 },
             children: [
               new TextRun({
                 text: 'Sin otro particular, me despido atentamente.',
                 italics: true,
+                bold: false,
                 size: 20
               })
             ]
@@ -743,9 +767,9 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
         ])
   );
 
-  // SECCIÓN 6: FIRMAS AL PIE (Con anchos de celda estandarizados en porcentaje)
+  // SECCIÓN 6: FIRMAS AL PIE (2 bloques institucionales editables, sin nombres propios quemados)
   paragraphs.push(
-    new Paragraph({ spacing: { before: 400 } }),
+    new Paragraph({ spacing: { before: 450 } }),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: {
@@ -765,9 +789,9 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
                   children: [
-                    new TextRun({ text: '____________________________________\n', bold: true }),
-                    new TextRun({ text: `${safeStr(currentUser?.nombre_completo || 'Atención al Cliente')}\n`, bold: true, size: 21 }),
-                    new TextRun({ text: 'Asistente de Servicio Técnico\nAMERICA SISTEMAS DE COMUNICACIÓN', size: 18 })
+                    new TextRun({ text: '____________________________________\n', bold: false }),
+                    new TextRun({ text: `${firmaIzquierdaTexto}\n`, bold: false, size: 21 }),
+                    new TextRun({ text: 'AMERICA SISTEMAS DE COMUNICACIÓN', bold: false, size: 18 })
                   ]
                 })
               ]
@@ -778,9 +802,9 @@ export async function generateDocxBlob(formData = {}, currentUser = null) {
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
                   children: [
-                    new TextRun({ text: '____________________________________\n', bold: true }),
-                    new TextRun({ text: `${tecnicoFirmanteNombre}\n`, bold: true, size: 21 }),
-                    new TextRun({ text: `${tecnicoFirmanteCargo}\nAMERICA SISTEMAS DE COMUNICACIÓN`, size: 18 })
+                    new TextRun({ text: '____________________________________\n', bold: false }),
+                    new TextRun({ text: `${firmaDerechaTexto}\n`, bold: false, size: 21 }),
+                    new TextRun({ text: 'AMERICA SISTEMAS DE COMUNICACIÓN', bold: false, size: 18 })
                   ]
                 })
               ]

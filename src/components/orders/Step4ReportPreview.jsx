@@ -15,8 +15,16 @@ import {
   normalizeCurrency
 } from '@/lib/utils/currencyFormat';
 import { generateDocxBlob } from '@/lib/utils/docxExport';
-import { UsersService } from '@/lib/services/users.service';
-import { formatEquipmentReceptionText, getDevicePrefix, getDeviceFullLabel, getDescripcionEfectiva, obtenerLineasDiagnosticoEquipo } from '@/lib/utils/deviceType';
+import {
+  formatEquipmentReceptionText,
+  getDeviceType,
+  getDevicePrefix,
+  getDeviceFullLabel,
+  formatEquipoHeaderWithSerial,
+  getDescripcionEfectiva,
+  obtenerLineasDiagnosticoEquipo,
+  agruparAccesoriosCotizados
+} from '@/lib/utils/deviceType';
 
 function formatFechaBolivia(date = new Date()) {
   const MESES = [
@@ -87,8 +95,8 @@ export default function Step4ReportPreview({
     tipoGarantia: 'ESTANDAR_5_DIAS',
     textoGarantia: '5 días calendario a partir de la entrega para verificación operativa.',
     referenciaAdicional: '',
-    tecnicoFirmanteNombre: '',
-    tecnicoFirmanteCargo: '',
+    firmaIzquierda: 'Servicio Técnico América Sis',
+    firmaDerecha: 'Técnico 1 América Sis',
     ...(formData.condiciones || {})
   }));
 
@@ -109,41 +117,13 @@ export default function Step4ReportPreview({
     }
   };
 
-  const [tecnicosList, setTecnicosList] = useState([]);
-
-  useEffect(() => {
-    UsersService.initStorage();
-    setTecnicosList(UsersService.getTecnicos());
-    const handleUsers = () => setTecnicosList(UsersService.getTecnicos());
-    window.addEventListener('americasis_users_updated', handleUsers);
-    return () => window.removeEventListener('americasis_users_updated', handleUsers);
-  }, []);
-
-  const tecnicoAsignado = useMemo(() => {
-    const techId = formData.usuario_tecnico_id || formData.tecnicoAsignadoId || formData.tecnico_asignado_id;
-    if (techId) {
-      const match = tecnicosList.find(t => 
-        String(t.id) === String(techId) || 
-        (t.legacy_id && String(t.legacy_id) === String(techId)) ||
-        (String(techId).includes('ramiro') && t.nombre_completo.includes('Ramiro'))
-      );
-      if (match) return match;
-    }
-    const techName = formData.tecnicoNombre || formData.tecnico_nombre_manual;
-    if (techName) {
-      const match = tecnicosList.find(t => t.nombre_completo.toLowerCase() === techName.toLowerCase());
-      if (match) return match;
-      return { nombre_completo: techName, cargo: 'Técnico Especialista RF' };
-    }
-    if (currentUser?.rol === 'TECNICO') {
-      return currentUser;
-    }
-    const ramiro = tecnicosList.find(t => t.nombre_completo.includes('Ramiro'));
-    return ramiro || { nombre_completo: 'Ramiro Condori', cargo: 'Técnico Especialista RF' };
-  }, [formData.usuario_tecnico_id, formData.tecnicoAsignadoId, formData.tecnico_asignado_id, formData.tecnicoNombre, formData.tecnico_nombre_manual, currentUser, tecnicosList]);
-
-  const tecnicoFirmanteNombre = condiciones.tecnicoFirmanteNombre || tecnicoAsignado?.nombre_completo || 'Ramiro Condori';
-  const tecnicoFirmanteCargo = condiciones.tecnicoFirmanteCargo || tecnicoAsignado?.cargo || 'Técnico Especialista RF';
+  // Dos firmas institucionales editables (sin nombres propios quemados; respeta edición o borrado manual)
+  const firmaIzquierdaTexto = condiciones.firmaIzquierda !== undefined && condiciones.firmaIzquierda !== null
+    ? String(condiciones.firmaIzquierda)
+    : 'Servicio Técnico América Sis';
+  const firmaDerechaTexto = condiciones.firmaDerecha !== undefined && condiciones.firmaDerecha !== null
+    ? String(condiciones.firmaDerecha)
+    : 'Técnico 1 América Sis';
 
   const conclusionesList = useMemo(() => {
     if (condiciones.conclusionesTexto && typeof condiciones.conclusionesTexto === 'string') {
@@ -167,48 +147,14 @@ export default function Step4ReportPreview({
     }, 0);
   }, [formData.equipos]);
 
-  // Lista consolidada de accesorios y repuestos
-  const accesoriosCotizados = useMemo(() => {
-    const list = [];
-    (formData.equipos || []).forEach((eq, eqIdx) => {
-      (eq.repuestos || []).forEach((rep) => {
-        if (rep.se_reemplaza) {
-          list.push({
-            nombre: rep.nombre || rep.descripcion || 'Repuesto',
-            cantidad: parseInt(rep.cantidad, 10) || 1,
-            precio: parseFloat(rep.precio) || 0,
-            es_opcional: Boolean(rep.es_opcional),
-            equipoNombre: `${eq.marca || 'Radio'} ${eq.modelo || `Eq. ${eqIdx + 1}`}`
-          });
-        }
-      });
-
-      if (eq.antenaEstado === 'REEMPLAZO' && !(eq.repuestos || []).some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('antena'))) {
-        list.push({
-          nombre: `Antena ${eq.banda || 'VHF'} (${eq.antenaModelo || 'Original'})`,
-          cantidad: 1,
-          precio: moneda === 'USD' ? 25 : 175,
-          es_opcional: true,
-          equipoNombre: `${eq.marca || 'Radio'} ${eq.modelo || `Eq. ${eqIdx + 1}`}`
-        });
-      }
-
-      if ((eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) && !(eq.repuestos || []).some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('bater'))) {
-        list.push({
-          nombre: `Batería Li-Ion ${eq.bateriaModelo || 'Alta Capacidad'}`,
-          cantidad: 1,
-          precio: moneda === 'USD' ? 55 : 380,
-          es_opcional: false,
-          equipoNombre: `${eq.marca || 'Radio'} ${eq.modelo || `Eq. ${eqIdx + 1}`}`
-        });
-      }
-    });
-    return list;
+  // Lista consolidada y agrupada de accesorios y repuestos (separa estrictamente obligatorios de opcionales)
+  const {
+    obligatorios: accesoriosCotizados,
+    opcionales: accesoriosOpcionales,
+    subtotalObligatorios: subtotal2
+  } = useMemo(() => {
+    return agruparAccesoriosCotizados(formData.equipos, moneda, { agrupar: true });
   }, [formData.equipos, moneda]);
-
-  const subtotal2 = useMemo(() => {
-    return accesoriosCotizados.reduce((sum, item) => sum + (item.cantidad * item.precio), 0);
-  }, [accesoriosCotizados]);
 
   const sumatoriaTotal = useMemo(() => {
     return subtotal1 + subtotal2;
@@ -342,8 +288,8 @@ export default function Step4ReportPreview({
         condiciones: {
           ...condiciones,
           conclusiones: conclusionesList,
-          tecnicoFirmanteNombre,
-          tecnicoFirmanteCargo
+          firmaIzquierda: firmaIzquierdaTexto,
+          firmaDerecha: firmaDerechaTexto
         }
       };
       const blob = await generateDocxBlob(docxPayload, currentUser);
@@ -540,36 +486,34 @@ export default function Step4ReportPreview({
               </p>
             </div>
 
-            {/* 4. Selector de Técnico Firmante */}
+            {/* 4. Firmas Institucionales Editables */}
             <div className="p-3.5 bg-slate-50/80 rounded-xl border border-slate-200 space-y-2">
               <label className="font-bold text-gray-800 flex items-center gap-1.5">
                 <UserCheck size={14} className="text-[#E30613]" />
-                <span>Técnico Firmante</span>
+                <span>Firmas al Pie (Opcional)</span>
               </label>
-              <select
-                value={condiciones.tecnicoFirmanteNombre || tecnicoAsignado?.nombre_completo || ''}
-                onChange={(e) => {
-                  const selName = e.target.value;
-                  const match = tecnicosList.find(t => t.nombre_completo === selName);
-                  handleUpdateCondicion({
-                    tecnicoFirmanteNombre: selName,
-                    tecnicoFirmanteCargo: match?.cargo || 'Técnico Especialista RF'
-                  });
-                  if (match && formData.id) {
-                    OrdersService.assignTechnician(formData.id, match.id, selName).catch(() => {});
-                  }
-                }}
-                className="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-gray-800 focus:outline-none focus:border-[#E30613] cursor-pointer"
-              >
-                {tecnicosList.map(t => (
-                  <option key={t.id} value={t.nombre_completo}>
-                    👤 {t.nombre_completo} ({t.cargo || 'Técnico RF'})
-                  </option>
-                ))}
-              </select>
-              <p className="text-[10px] text-gray-400">
-                Firma derecha: <strong className="text-gray-700">{tecnicoFirmanteNombre}</strong>
-              </p>
+              <div className="space-y-1.5">
+                <div>
+                  <span className="text-[10px] font-semibold text-gray-500 block mb-0.5">Firma Izquierda:</span>
+                  <input
+                    type="text"
+                    value={firmaIzquierdaTexto}
+                    onChange={(e) => handleUpdateCondicion({ firmaIzquierda: e.target.value })}
+                    placeholder="Servicio Técnico América Sis"
+                    className="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-normal text-gray-800 focus:outline-none focus:border-[#E30613]"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold text-gray-500 block mb-0.5">Firma Derecha:</span>
+                  <input
+                    type="text"
+                    value={firmaDerechaTexto}
+                    onChange={(e) => handleUpdateCondicion({ firmaDerecha: e.target.value })}
+                    placeholder="Técnico 1 América Sis"
+                    className="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-normal text-gray-800 focus:outline-none focus:border-[#E30613]"
+                  />
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -642,22 +586,24 @@ export default function Step4ReportPreview({
 
               {(formData.equipos || []).map((eq, idx) => {
                 const lineasDiag = obtenerLineasDiagnosticoEquipo(eq);
+                const isAccSuelto = getDeviceType(eq) === 'Accesorio Suelto';
+                const headerDiag = formatEquipoHeaderWithSerial(eq, { includeBand: !isAccSuelto });
 
                 return (
                   <div key={eq.id || idx} className="space-y-1 text-xs pl-1">
-                    <p className="font-black text-gray-900">
-                      [{idx + 1}]. {getDevicePrefix(eq)} {eq.marca || 'Motorola'} {eq.modelo || 'Radio'} {eq.banda || 'VHF'} – Serie: {eq.serie || eq.numero_serie || 'S/N'}, se realizó la revisión general del equipo:
+                    <p className="font-bold text-gray-900">
+                      [{idx + 1}]. {headerDiag}, {isAccSuelto ? 'se realizó la revisión general:' : 'se realizó la revisión general del equipo:'}
                     </p>
 
                     {eq.reparacion_rechazada ? (
-                      <p className="font-black text-red-700 uppercase bg-red-50 p-2 rounded border border-red-200 text-[11px] leading-relaxed">
+                      <p className="font-normal text-red-700 uppercase bg-red-50 p-2 rounded border border-red-200 text-[11px] leading-relaxed text-justify">
                         NOTA: EQUIPO NO REPARADO NO AUTORIZADO POR EL CLIENTE, REPARACION COTIZADA {formatCurrency(eq.costo_servicio || condiciones.costoRevision, moneda)}, SI SE DESEA REPARAR EL EQUIPO, SE DEBE ACTUALIZAR EL PRECIO.
                       </p>
                     ) : (
                       <div className="space-y-1 pl-3">
                         {lineasDiag.map((linea, li) => (
-                          <p key={li} className="text-gray-900 font-semibold leading-relaxed flex items-start gap-1.5">
-                            <span className="font-bold select-none text-gray-800">•</span>
+                          <p key={li} className="text-gray-900 font-normal leading-relaxed flex items-start gap-1.5 text-justify">
+                            <span className="select-none text-gray-800">•</span>
                             <span>{linea}</span>
                           </p>
                         ))}
@@ -674,15 +620,15 @@ export default function Step4ReportPreview({
                 <h3 className="font-black underline underline-offset-2 text-xs sm:text-sm text-gray-900 uppercase">
                   CONCLUSIONES / RECOMENDACIONES:
                 </h3>
-                <p className="text-xs font-medium text-gray-700">
+                <p className="text-xs font-normal text-gray-800 text-justify">
                   De acuerdo a la revisión realizada se observa:
                 </p>
-                <ul className="list-disc list-inside space-y-0.5 text-xs text-gray-800 pl-2">
+                <ul className="list-disc list-inside space-y-0.5 text-xs font-normal text-gray-800 pl-2 text-justify">
                   {conclusionesList.map((c, ci) => (
                     <li key={ci}>{c}</li>
                   ))}
                 </ul>
-                <p className="text-xs italic text-gray-600 pt-0.5">
+                <p className="text-xs italic font-normal text-gray-700 pt-0.5 text-justify">
                   Confirmarnos si se procede con el servicio técnico indicado.
                 </p>
               </div>
@@ -694,7 +640,7 @@ export default function Step4ReportPreview({
                 <h3 className="font-black underline underline-offset-2 text-xs sm:text-sm text-gray-900 uppercase">
                   OBSERVACIONES / NOTAS:
                 </h3>
-                <p className="text-xs text-gray-800 whitespace-pre-line pl-2 leading-relaxed">
+                <p className="text-xs font-normal text-gray-800 whitespace-pre-line pl-2 leading-relaxed text-justify">
                   {condiciones.notasObservaciones.trim()}
                 </p>
               </div>
@@ -718,10 +664,10 @@ export default function Step4ReportPreview({
                   return (
                     <div key={eq.id || idx} className="text-xs">
                       <div className="flex justify-between items-center font-bold text-gray-900">
-                        <span>{getDevicePrefix(eq)} {eq.marca || 'Radio'} {eq.modelo || ''} – Serie: {eq.serie || eq.numero_serie || 'S/N'}</span>
+                        <span>{formatEquipoHeaderWithSerial(eq, { includeBand: false })}</span>
                         <span className="font-mono">{formatCurrency(costo, moneda)}</span>
                       </div>
-                      <p className="text-[11px] text-gray-600 italic pl-2">
+                      <p className="text-[11px] text-gray-600 italic pl-2 text-justify">
                         {desc}
                       </p>
                     </div>
@@ -737,7 +683,7 @@ export default function Step4ReportPreview({
                 )}
               </div>
 
-              {/* Bloque 2: Accesorios y Repuestos Cotizados (Solo si existen) */}
+              {/* Bloque 2: Accesorios y Repuestos Cotizados Obligatorios (Solo si existen) */}
               {subtotal2 > 0 && accesoriosCotizados.length > 0 && (
                 <div className="space-y-1 pt-1.5">
                   <p className="font-bold text-xs text-gray-900">Accesorios y Repuestos Cotizados:</p>
@@ -746,8 +692,9 @@ export default function Step4ReportPreview({
                     return (
                       <div key={ai} className="flex justify-between items-center text-xs text-gray-800">
                         <span>
-                          {acc.nombre} ({acc.cantidad} Unid X {formatCurrency(acc.precio, moneda)} c/u)
-                          {acc.es_opcional && <span className="font-bold text-amber-700 ml-1">[Opcional]</span>}
+                          {acc.nombre}
+                          {acc.modeloRef && acc.modeloRef.toLowerCase() !== acc.nombre.toLowerCase() ? ` - ${acc.modeloRef}` : ''}{' '}
+                          ({acc.cantidad} Unid X {formatCurrency(acc.precio, moneda)} c/u)
                         </span>
                         <span className="font-mono">{formatCurrency(itemTotal, moneda)}</span>
                       </div>
@@ -757,7 +704,7 @@ export default function Step4ReportPreview({
                   {/* Línea de Cierre Subtotal 2 */}
                   <div className="flex justify-between items-center font-bold text-xs pt-1 border-t border-dotted border-gray-400">
                     <span>Sub total 2 Accesorios y Repuestos Cotizados ...................................</span>
-                    <span className="font-mono font-black">{formatCurrency(subtotal2, moneda)}</span>
+                    <span className="font-mono font-bold">{formatCurrency(subtotal2, moneda)}</span>
                   </div>
                 </div>
               )}
@@ -765,7 +712,7 @@ export default function Step4ReportPreview({
               {/* Liquidación Final: Condicional según regla de negocio */}
               {subtotal2 === 0 ? (
                 <div className="pt-2 border-t-2 border-gray-900">
-                  <div className="flex justify-between items-center font-black text-xs sm:text-sm text-gray-900">
+                  <div className="flex justify-between items-center font-bold text-xs sm:text-sm text-gray-900">
                     <span className="tracking-tight">
                       TOTAL SERVICIO TÉCNICO:
                     </span>
@@ -773,21 +720,20 @@ export default function Step4ReportPreview({
                   </div>
 
                   {/* Importe Literal Oficial de Servicio Técnico */}
-                  <p className="text-xs font-bold text-gray-900 uppercase pt-1">
+                  <p className="text-xs font-normal text-gray-900 uppercase pt-1 text-justify">
                     {getImporteLiteral(subtotal1, moneda)}
                   </p>
 
-                  {/* Cláusula cambiaria obligatoria para USD: texto regular, solo 'Nota:' en negrita */}
+                  {/* Cláusula cambiaria obligatoria para USD */}
                   {moneda === 'USD' && (
-                    <p className="text-[11px] text-gray-700 pt-1.5 leading-snug">
-                      <strong className="font-bold text-gray-900">Nota:</strong>{' '}
-                      <span>Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente.</span>
+                    <p className="text-[11px] font-normal text-gray-700 pt-1.5 leading-snug text-justify">
+                      Nota: Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente.
                     </p>
                   )}
                 </div>
               ) : (
                 <div className="pt-2 border-t-2 border-gray-900">
-                  <div className="flex justify-between items-center font-black text-xs sm:text-sm text-gray-900">
+                  <div className="flex justify-between items-center font-bold text-xs sm:text-sm text-gray-900">
                     <span className="tracking-tight">
                       SUMATORIA TOTAL: Servicio técnico + Accesorios ----------------------------------------
                     </span>
@@ -795,76 +741,95 @@ export default function Step4ReportPreview({
                   </div>
 
                   {/* Importe Literal Oficial de Sumatoria Total */}
-                  <p className="text-xs font-bold text-gray-900 uppercase pt-1">
+                  <p className="text-xs font-normal text-gray-900 uppercase pt-1 text-justify">
                     {getImporteLiteral(sumatoriaTotal, moneda)}
                   </p>
 
-                  {/* Cláusula cambiaria obligatoria para USD: texto regular, solo 'Nota:' en negrita */}
+                  {/* Cláusula cambiaria obligatoria para USD */}
                   {moneda === 'USD' && (
-                    <p className="text-[11px] text-gray-700 pt-1.5 leading-snug">
-                      <strong className="font-bold text-gray-900">Nota:</strong>{' '}
-                      <span>Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente.</span>
+                    <p className="text-[11px] font-normal text-gray-700 pt-1.5 leading-snug text-justify">
+                      Nota: Precios en USD, pagaderos en Bs al TC oficial del día de pago. Sujetos a reconfirmación si las condiciones cambiarias varían significativamente.
                     </p>
                   )}
                 </div>
               )}
+
+              {/* Bloque 3: Cotización Opcional / Sugerida (Separado, sin sumarse al total) */}
+              {accesoriosOpcionales.length > 0 && (
+                <div className="space-y-1 pt-2.5 mt-2 border-t border-dashed border-gray-300 break-inside-avoid">
+                  <p className="font-bold text-xs text-gray-900">
+                    Cotización Opcional / Sugerida (No incluida en el total):
+                  </p>
+                  {accesoriosOpcionales.map((acc, oi) => {
+                    const itemTotal = acc.cantidad * acc.precio;
+                    return (
+                      <div key={oi} className="flex justify-between items-center text-xs text-gray-800 font-normal">
+                        <span>
+                          • {acc.nombre}
+                          {acc.modeloRef && acc.modeloRef.toLowerCase() !== acc.nombre.toLowerCase() ? ` - ${acc.modeloRef}` : ''}{' '}
+                          ({acc.cantidad} Unid X {formatCurrency(acc.precio, moneda)} c/u)
+                        </span>
+                        <span className="font-mono">{formatCurrency(itemTotal, moneda)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {/* F. Sección 5: Términos Comerciales y Políticas */}
-            <div className="space-y-1 pt-2 border-t border-gray-300 text-[11px] leading-relaxed text-gray-800">
-              <h4 className="font-bold text-xs text-gray-900 uppercase">
+            {/* F. Sección 5: Términos Comerciales y Políticas (formato limpio sin negritas excesivas y justificado) */}
+            <div className="space-y-1 pt-2 border-t border-gray-300 text-[11px] leading-relaxed text-gray-800 font-normal text-justify">
+              <h4 className="font-bold text-xs text-gray-900 uppercase text-left">
                 Términos Comerciales:
               </h4>
-              <p>• <strong>Forma de pago:</strong> Al contado.</p>
-              <p>• <strong>Vigencia de informe:</strong> {condiciones.diasVigencia || 5} días para su aprobación a partir de la fecha de entrega del presente informe.</p>
-              <p>• <strong>Accesorios y repuestos:</strong> Disponibles en Stock, salvo ventas sin previo aviso.</p>
-              <p>• <strong>Entrega de equipos reparados:</strong> {condiciones.tiempoEntrega || '1 a 2 semanas'}, posterior al día de la autorización por escrito del presente informe.</p>
-              <p>• <strong>Garantía de la reparación:</strong> {condiciones.textoGarantia || '5 días calendario a partir de la entrega para verificación operativa.'}</p>
+              <p className="text-justify">• Forma de pago: Al contado.</p>
+              <p className="text-justify">• Vigencia de informe: {condiciones.diasVigencia || 5} días para su aprobación a partir de la fecha de entrega del presente informe.</p>
+              <p className="text-justify">• Accesorios y repuestos: Disponibles en Stock, salvo ventas sin previo aviso.</p>
+              <p className="text-justify">• Entrega de equipos reparados: {condiciones.tiempoEntrega || '1 a 2 semanas'}, posterior al día de la autorización por escrito del presente informe.</p>
+              <p className="text-justify">• Garantía de la reparación: {condiciones.textoGarantia || '5 días calendario a partir de la entrega para verificación operativa.'}</p>
 
               {condiciones.incluirGarantiaBaterias && (
-                <p>• <strong>Tiempo de prueba de baterías:</strong> Las baterías nuevas cuentan con 3 meses de garantía por defectos de fábrica.</p>
+                <p className="text-justify">• Tiempo de prueba de baterías: Las baterías nuevas cuentan con 3 meses de garantía por defectos de fábrica.</p>
               )}
 
-              <p>• <strong>Cuenta de cheque:</strong> Para pagos con cheque, este debe ser girado a nombre de: <strong>AMERICA SISTEMAS DE COMUNICACIÓN KEMLO SRL</strong></p>
+              <p className="text-justify">• Cuenta de cheque: Para pagos con cheque, este debe ser girado a nombre de: AMERICA SISTEMAS DE COMUNICACIÓN KEMLO SRL</p>
               {condiciones.incluirPoliticasGenerales !== false ? (
                 <>
-                  <p>• <strong>Penalidad por no autorización:</strong> {getRevisionCostText(condiciones.costoRevision, moneda)}</p>
+                  <p className="text-justify">• Penalidad por no autorización: {getRevisionCostText(condiciones.costoRevision, moneda)}</p>
 
-                  <div className="pt-2 text-[10px] text-gray-600 space-y-1">
-                    <p className="font-bold text-gray-700 uppercase">Condiciones y Políticas Generales de la Empresa:</p>
-                    <p className="text-justify">
+                  <div className="pt-2 text-[10px] text-gray-700 space-y-1">
+                    <p className="font-bold text-gray-900 uppercase text-left">Condiciones y Políticas Generales de la Empresa:</p>
+                    <p className="text-justify font-normal">
                       SERVICIOS - Toda cotización de servicios, como ser instalaciones, servicio técnico, revisiones, reparaciones, mantenimientos, etc., son solo una estimación del precio por servicio y no el precio final, el cual variará de acuerdo a la particularidad de cada servicio. Se debe tomar en cuenta que en cada servicio se debe realizar las pruebas operativas de los equipos y posteriormente se pueden requerir más cambios de repuestos u accesorios, que serán cobrados de forma adicional.
                     </p>
-                    <p className="italic pt-0.5">Sin otro particular, me despido.</p>
+                    <p className="italic pt-0.5 text-justify font-normal">Sin otro particular, me despido.</p>
                   </div>
                 </>
               ) : (
                 <div className="pt-2 text-[11px] text-gray-700">
-                  <p className="italic pt-0.5">Sin otro particular, me despido atentamente.</p>
+                  <p className="italic pt-0.5 text-justify font-normal">Sin otro particular, me despido atentamente.</p>
                 </div>
               )}
             </div>
 
-            {/* G. Sección 6: Firmas al Pie */}
-            <div className="pt-6 pb-2 grid grid-cols-2 gap-8 text-center text-[11px] leading-tight break-inside-avoid">
+            {/* G. Sección 6: Firmas al Pie (2 bloques institucionales editables) */}
+            <div className="pt-8 pb-2 grid grid-cols-2 gap-8 text-center text-[11px] leading-tight break-inside-avoid">
               <div>
-                <div className="w-48 mx-auto border-t border-gray-900 pt-1 font-bold text-gray-900">
-                  {currentUser?.nombre_completo || 'Atención al Cliente'}
+                <div className="w-56 mx-auto border-t border-gray-900 pt-1.5 font-normal text-gray-900 min-h-[20px]">
+                  {firmaIzquierdaTexto}
                 </div>
-                <p className="text-[10px] text-gray-600">
-                  {currentUser?.rol === 'ADMINISTRADOR' ? 'Administración / Gerencia' : 'Asistente de Servicio Técnico'}
+                <p className="text-[9.5px] text-gray-500 font-normal mt-0.5">
+                  AMERICA SISTEMAS DE COMUNICACIÓN
                 </p>
-                <p className="text-[9.5px] text-gray-400 font-semibold">AMERICA SISTEMAS DE COMUNICACIÓN</p>
               </div>
 
               <div>
-                <div className="w-48 mx-auto border-t border-gray-900 pt-1 font-bold text-gray-900">
-                  {tecnicoFirmanteNombre}
+                <div className="w-56 mx-auto border-t border-gray-900 pt-1.5 font-normal text-gray-900 min-h-[20px]">
+                  {firmaDerechaTexto}
                 </div>
-                <p className="text-[10px] text-gray-600">
-                  {tecnicoFirmanteCargo}
+                <p className="text-[9.5px] text-gray-500 font-normal mt-0.5">
+                  AMERICA SISTEMAS DE COMUNICACIÓN
                 </p>
-                <p className="text-[9.5px] text-gray-400 font-semibold">AMERICA SISTEMAS DE COMUNICACIÓN</p>
               </div>
             </div>
 

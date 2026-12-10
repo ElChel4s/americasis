@@ -2,6 +2,7 @@ import { pool, withTransaction, query } from '../../lib/config/database';
 import { supabase } from '../../lib/config/supabase-client';
 import { numeroALetras } from '../../lib/common/numero-a-letras';
 import { deleteStoredFiles } from '../../lib/config/storage';
+import { getDeviceType, parseEquipoMetadata, serializeEquipoMetadata } from '../../lib/utils/deviceType';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sanitizeUuid = (val) => (typeof val === 'string' && UUID_REGEX.test(val)) ? val : null;
@@ -192,9 +193,13 @@ export const OrdersRepository = {
 
       for (let i = 0; i < equiposData.length; i++) {
         const equipo = equiposData[i];
-        
+        const tipoDisp = getDeviceType(equipo);
+        const isAccSuelto = tipoDisp === 'Accesorio Suelto';
+        const serieFinal = equipo.numero_serie ? equipo.numero_serie.toUpperCase().trim() : (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+        const notasMeta = serializeEquipoMetadata({ ...equipo, tipo_dispositivo: equipo.tipo_dispositivo || tipoDisp });
+
         let equipoMaestroId = null;
-        if (equipo.numero_serie && equipo.numero_serie.trim()) {
+        if (serieFinal && serieFinal !== 'SIN SERIE') {
           const { rows: maestroRows } = await client.query(`
             INSERT INTO equipos_maestro (numero_serie, marca, modelo, banda_defecto, cliente_propietario_id)
             VALUES (UPPER(TRIM($1)), $2, $3, $4, $5)
@@ -203,10 +208,10 @@ export const OrdersRepository = {
               modelo = COALESCE(EXCLUDED.modelo, equipos_maestro.modelo)
             RETURNING id
           `, [
-            equipo.numero_serie.trim(), 
-            equipo.marca || 'Motorola', 
-            equipo.modelo || 'Genérico', 
-            equipo.banda || 'VHF', 
+            serieFinal,
+            equipo.marca || 'Motorola',
+            equipo.modelo || 'Genérico',
+            isAccSuelto ? 'OTRA' : (equipo.banda || 'VHF'),
             clienteId
           ]);
           equipoMaestroId = maestroRows[0]?.id || null;
@@ -214,8 +219,8 @@ export const OrdersRepository = {
 
         const { rows: eqRows } = await client.query(`
           INSERT INTO orden_equipos 
-          (orden_id, equipo_maestro_id, orden_indice, marca, modelo, numero_serie, banda, estado_individual, falla_declarada_cliente, reparacion_rechazada, costo_servicio)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, 0)
+          (orden_id, equipo_maestro_id, orden_indice, marca, modelo, numero_serie, banda, estado_individual, falla_declarada_cliente, notas_adicionales, reparacion_rechazada, costo_servicio)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, 0)
           RETURNING *
         `, [
           orden.id,
@@ -223,10 +228,11 @@ export const OrdersRepository = {
           i + 1,
           equipo.marca || 'Motorola',
           equipo.modelo || '',
-          equipo.numero_serie ? equipo.numero_serie.toUpperCase().trim() : `SER-${Date.now()}-${i}`,
-          equipo.banda || 'VHF',
+          serieFinal,
+          isAccSuelto ? 'OTRA' : (equipo.banda || 'VHF'),
           'RECIBIDO',
-          equipo.falla_declarada_cliente || ''
+          equipo.falla_declarada_cliente || '',
+          notasMeta || null
         ]);
         const ordenEquipo = eqRows[0];
         
@@ -354,7 +360,10 @@ export const OrdersRepository = {
     const equipos = [];
     for (let i = 0; i < equiposData.length; i++) {
       const eq = equiposData[i];
-      const serie = eq.numero_serie ? eq.numero_serie.toUpperCase().trim() : `SER-${Date.now()}-${i}`;
+      const tipoDisp = getDeviceType(eq);
+      const isAccSuelto = tipoDisp === 'Accesorio Suelto';
+      const serie = eq.numero_serie ? eq.numero_serie.toUpperCase().trim() : (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+      const notasMeta = serializeEquipoMetadata({ ...eq, tipo_dispositivo: eq.tipo_dispositivo || tipoDisp });
 
       const { data: ordenEquipo, error: eqErr } = await supabase
         .from('orden_equipos')
@@ -364,9 +373,10 @@ export const OrdersRepository = {
           marca: eq.marca || 'Motorola',
           modelo: eq.modelo || '',
           numero_serie: serie,
-          banda: eq.banda || 'VHF',
+          banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
           estado_individual: 'RECIBIDO',
           falla_declarada_cliente: eq.falla_declarada_cliente || '',
+          notas_adicionales: notasMeta || null,
           costo_servicio: 0,
           reparacion_rechazada: false
         })
@@ -945,8 +955,20 @@ export const OrdersRepository = {
               String(antAcc.antena_estado || '').toUpperCase() === 'REEMPLAZO'
             );
 
+            const meta = parseEquipoMetadata(eq);
+            const tipo = meta.tipoDispositivo || getDeviceType(eq);
+            const isAccSuelto = tipo === 'Accesorio Suelto';
+
             return {
               ...eq,
+              tipo_dispositivo: tipo,
+              tipoDispositivo: tipo,
+              accesorio_para: meta.accesorioPara || '',
+              accesorioPara: meta.accesorioPara || '',
+              accesorio_tipo: meta.accesorioTipo || '',
+              accesorioTipo: meta.accesorioTipo || '',
+              bateria_omitida_cotizacion: meta.bateriaOmitidaCotizacion,
+              antena_omitida_cotizacion: meta.antenaOmitidaCotizacion,
               accesorios: accs,
               fallas: eq.equipo_fallas || [],
               repuestos: reps,
@@ -963,10 +985,10 @@ export const OrdersRepository = {
               bateriaModelo: batMod,
               bateria_serie: batSer,
               bateriaSerie: batSer,
-              bateria_estado: batReemplazo ? 'REEMPLAZO' : 'OPERATIVA',
-              bateriaEstado: batReemplazo ? 'REEMPLAZO' : 'OPERATIVA',
-              bateria_presencia: batAcc.presencia || 'CON',
-              bateriaPresencia: batAcc.presencia || 'CON'
+              bateria_estado: isAccSuelto ? 'SIN_BATERIA' : (batReemplazo ? 'REEMPLAZO' : 'OPERATIVA'),
+              bateriaEstado: isAccSuelto ? 'SIN_BATERIA' : (batReemplazo ? 'REEMPLAZO' : 'OPERATIVA'),
+              bateria_presencia: isAccSuelto ? 'SIN' : (batAcc.presencia || 'CON'),
+              bateriaPresencia: isAccSuelto ? 'SIN' : (batAcc.presencia || 'CON')
             };
           });
 
@@ -1027,6 +1049,18 @@ export const OrdersRepository = {
           String(antAcc.antena_estado || '').toUpperCase() === 'REEMPLAZO'
         );
 
+        const meta = parseEquipoMetadata(eq);
+        const tipo = meta.tipoDispositivo || getDeviceType(eq);
+        const isAccSuelto = tipo === 'Accesorio Suelto';
+
+        eq.tipo_dispositivo = tipo;
+        eq.tipoDispositivo = tipo;
+        eq.accesorio_para = meta.accesorioPara || '';
+        eq.accesorioPara = meta.accesorioPara || '';
+        eq.accesorio_tipo = meta.accesorioTipo || '';
+        eq.accesorioTipo = meta.accesorioTipo || '';
+        eq.bateria_omitida_cotizacion = meta.bateriaOmitidaCotizacion;
+        eq.antena_omitida_cotizacion = meta.antenaOmitidaCotizacion;
         eq.antena_estado = antReemplazo ? 'REEMPLAZO' : (antAcc.antena_estado || (antRep.estado_condicion === 'Operativa' ? 'OPERATIVA' : null));
         eq.antenaEstado = eq.antena_estado;
         eq.bateria_porcentaje_carga = batPct;
@@ -1035,10 +1069,10 @@ export const OrdersRepository = {
         eq.bateriaModelo = batMod;
         eq.bateria_serie = batSer;
         eq.bateriaSerie = batSer;
-        eq.bateria_estado = batReemplazo ? 'REEMPLAZO' : 'OPERATIVA';
-        eq.bateriaEstado = batReemplazo ? 'REEMPLAZO' : 'OPERATIVA';
-        eq.bateria_presencia = batAcc.presencia || 'CON';
-        eq.bateriaPresencia = batAcc.presencia || 'CON';
+        eq.bateria_estado = isAccSuelto ? 'SIN_BATERIA' : (batReemplazo ? 'REEMPLAZO' : 'OPERATIVA');
+        eq.bateriaEstado = eq.bateria_estado;
+        eq.bateria_presencia = isAccSuelto ? 'SIN' : (batAcc.presencia || 'CON');
+        eq.bateriaPresencia = eq.bateria_presencia;
 
         try {
           const { rows: evRows } = await query(`SELECT * FROM equipo_evidencias WHERE equipo_id = $1 ORDER BY fecha_subida ASC, id ASC`, [eq.id]);
@@ -1199,7 +1233,7 @@ export const OrdersRepository = {
       }, 0);
 
       const sumatoria_repuestos = updateData.equipos.reduce((acc, eq) => {
-        return acc + (eq.repuestos || []).filter(r => r.se_reemplaza).reduce((s, r) => {
+        return acc + (eq.repuestos || []).filter(r => r.se_reemplaza && !r.es_opcional).reduce((s, r) => {
           return s + ((parseInt(r.cantidad, 10) || 1) * (parseFloat(r.precio) || 0));
         }, 0);
       }, 0);
@@ -1237,6 +1271,9 @@ export const OrdersRepository = {
             if (eq.texto_diagnostico !== undefined && eq.texto_diagnostico !== null && eq.texto_diagnostico !== '') {
               eqFields.texto_diagnostico = eq.texto_diagnostico;
             }
+            if (eq.notas_adicionales !== undefined) {
+              eqFields.notas_adicionales = serializeEquipoMetadata(eq);
+            }
             if (eq.no_autorizo_revision !== undefined) {
               eqFields.no_autorizo_revision = Boolean(eq.no_autorizo_revision);
             }
@@ -1255,19 +1292,54 @@ export const OrdersRepository = {
                 .eq('orden_id', resolvedOrderId)
                 .eq('orden_indice', eq.orden_indice || (i + 1));
             }
+
+            // Sincronizar equipo_repuestos_cotizados en Fase 3 (soporta borrado real, cantidad y opcionales)
+            if (eqId && Array.isArray(eq.repuestos)) {
+              await supabase.from('equipo_repuestos_cotizados').delete().eq('equipo_id', eqId);
+              if (eq.repuestos.length > 0) {
+                const repRows = eq.repuestos.map((rep, rIdx) => ({
+                  equipo_id: eqId,
+                  nombre: rep.nombre || 'Repuesto / Accesorio',
+                  estado_condicion: rep.estado_condicion || null,
+                  se_reemplaza: Boolean(rep.se_reemplaza),
+                  porcentaje_carga: rep.porcentaje_carga !== undefined && rep.porcentaje_carga !== null && rep.porcentaje_carga !== ''
+                    ? parseInt(rep.porcentaje_carga, 10)
+                    : null,
+                  falla_detalle: rep.falla_detalle || null,
+                  repuesto_sugerido: rep.repuesto_sugerido || rep.modelo_compatible || null,
+                  cantidad: Math.max(1, parseInt(rep.cantidad, 10) || 1),
+                  precio: parseFloat(rep.precio) || 0,
+                  es_opcional: Boolean(rep.es_opcional),
+                  aprobado_cliente: rep.aprobado_cliente !== undefined ? Boolean(rep.aprobado_cliente) : true,
+                  es_manual: Boolean(rep.es_manual),
+                  orden_visual: rIdx + 1
+                }));
+                await supabase.from('equipo_repuestos_cotizados').insert(repRows);
+              }
+
+              // Si en Fase 3 se eliminó o desmarcó Antena, actualizar antena_estado en recepción
+              if (eq.antenaEstado === 'OPERATIVA' || eq.antena_estado === 'OPERATIVA') {
+                await supabase
+                  .from('equipo_accesorios_recepcion')
+                  .update({ antena_estado: 'OPERATIVA' })
+                  .eq('equipo_id', eqId)
+                  .ilike('accesorio_nombre', '%anten%');
+              }
+            }
           }
         } catch (eqErr) {
           console.warn('[OrdersRepository] Supabase update equipos err:', eqErr.message);
         }
       }
 
-      // Fallback PostgreSQL para orden_equipos
+      // Fallback PostgreSQL para orden_equipos y equipo_repuestos_cotizados
       try {
         for (let i = 0; i < updateData.equipos.length; i++) {
           const eq = updateData.equipos[i];
           const costo = parseFloat(eq.costo_servicio) || 0;
           const desc = eq.descripcion_servicio || '';
           const diag = eq.texto_diagnostico || '';
+          const notasMeta = serializeEquipoMetadata(eq);
           const eqUuid = sanitizeUuid(eq.id);
           const serie = eq.serie || eq.numero_serie || '';
           const idx = eq.orden_indice || (i + 1);
@@ -1277,9 +1349,36 @@ export const OrdersRepository = {
             SET costo_servicio = $1,
                 descripcion_servicio = $2,
                 texto_diagnostico = COALESCE(NULLIF($3, ''), texto_diagnostico),
+                notas_adicionales = COALESCE(NULLIF($4, ''), notas_adicionales),
                 actualizado_en = NOW()
-            WHERE id = $4 OR (orden_id = $5 AND (numero_serie = $6 OR orden_indice = $7))
-          `, [costo, desc, diag, eqUuid, resolvedOrderId, serie, idx]).catch(() => {});
+            WHERE id = $5 OR (orden_id = $6 AND (numero_serie = $7 OR orden_indice = $8))
+          `, [costo, desc, diag, notasMeta, eqUuid, resolvedOrderId, serie, idx]).catch(() => {});
+
+          if (eqUuid && Array.isArray(eq.repuestos)) {
+            await query(`DELETE FROM equipo_repuestos_cotizados WHERE equipo_id = $1`, [eqUuid]).catch(() => {});
+            for (let rIdx = 0; rIdx < eq.repuestos.length; rIdx++) {
+              const rep = eq.repuestos[rIdx];
+              await query(`
+                INSERT INTO equipo_repuestos_cotizados
+                (equipo_id, nombre, estado_condicion, se_reemplaza, porcentaje_carga, falla_detalle, repuesto_sugerido, cantidad, precio, es_opcional, aprobado_cliente, es_manual, orden_visual)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+              `, [
+                eqUuid,
+                rep.nombre || 'Repuesto / Accesorio',
+                rep.estado_condicion || null,
+                Boolean(rep.se_reemplaza),
+                rep.porcentaje_carga !== undefined && rep.porcentaje_carga !== null && rep.porcentaje_carga !== '' ? parseInt(rep.porcentaje_carga, 10) : null,
+                rep.falla_detalle || null,
+                rep.repuesto_sugerido || rep.modelo_compatible || null,
+                Math.max(1, parseInt(rep.cantidad, 10) || 1),
+                parseFloat(rep.precio) || 0,
+                Boolean(rep.es_opcional),
+                rep.aprobado_cliente !== undefined ? Boolean(rep.aprobado_cliente) : true,
+                Boolean(rep.es_manual),
+                rIdx + 1
+              ]).catch(() => {});
+            }
+          }
         }
       } catch (pgEqErr) {}
     } else if (updateData.sumatoria_total !== undefined) {
@@ -1441,7 +1540,11 @@ export const OrdersRepository = {
 
           for (let i = 0; i < receptionData.equipos.length; i++) {
             const eq = receptionData.equipos[i];
-            const serie = (eq.serie || eq.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim();
+            const tipoDisp = getDeviceType(eq);
+            const isAccSuelto = tipoDisp === 'Accesorio Suelto';
+            const rawSerie = (eq.serie || eq.numero_serie || '').toUpperCase().trim();
+            const serie = rawSerie || (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+            const notasMeta = serializeEquipoMetadata({ ...eq, tipo_dispositivo: eq.tipo_dispositivo || tipoDisp });
             const eqIdStr = String(eq.id || '');
             let savedEqId = null;
 
@@ -1462,8 +1565,9 @@ export const OrdersRepository = {
                   marca: eq.marca || 'Motorola',
                   modelo: eq.modelo || '',
                   numero_serie: serie,
-                  banda: eq.banda || 'VHF',
+                  banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
                   falla_declarada_cliente: eq.falla_declarada_cliente || '',
+                  notas_adicionales: notasMeta || targetExisting.notas_adicionales || null,
                   actualizado_en: new Date().toISOString()
                 })
                 .eq('id', savedEqId);
@@ -1476,9 +1580,10 @@ export const OrdersRepository = {
                   marca: eq.marca || 'Motorola',
                   modelo: eq.modelo || '',
                   numero_serie: serie,
-                  banda: eq.banda || 'VHF',
+                  banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
                   estado_individual: eq.estado_individual || 'RECIBIDO',
                   falla_declarada_cliente: eq.falla_declarada_cliente || '',
+                  notas_adicionales: notasMeta || null,
                   costo_servicio: parseFloat(eq.costo_servicio) || 0,
                   reparacion_rechazada: Boolean(eq.reparacion_rechazada)
                 })

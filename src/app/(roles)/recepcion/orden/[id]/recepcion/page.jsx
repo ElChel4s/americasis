@@ -10,9 +10,14 @@ import {
 import { OrdersService } from '@/lib/services/orders.service';
 import Step1Reception from '@/components/orders/Step1Reception';
 import OrderPhaseNav from '@/components/orders/OrderPhaseNav';
+import { getDeviceType, parseEquipoMetadata } from '@/lib/utils/deviceType';
 
 function formatEquiposForStep1(equipos) {
   return (equipos || []).map((eq, i) => {
+    const meta = parseEquipoMetadata(eq);
+    const tipo = meta.tipoDispositivo || getDeviceType(eq);
+    const isAccSuelto = tipo === 'Accesorio Suelto';
+
     const accObj = {};
     if (eq.accesoriosRecepcion && Object.keys(eq.accesoriosRecepcion).length > 0) {
       Object.assign(accObj, eq.accesoriosRecepcion);
@@ -24,7 +29,7 @@ function formatEquiposForStep1(equipos) {
       });
     }
 
-    if (Object.keys(accObj).length === 0) {
+    if (!isAccSuelto && Object.keys(accObj).length === 0) {
       accObj['Antena'] = 'CON';
       accObj['Batería'] = 'CON';
       accObj['Cargador de Base'] = 'SIN';
@@ -37,11 +42,17 @@ function formatEquiposForStep1(equipos) {
       id: eq.id || `eq-${Date.now()}-${i}`,
       tempId: eq.tempId || eq.id || `eq-${Date.now()}-${i}`,
       orden_indice: eq.orden_indice || (i + 1),
+      tipo_dispositivo: tipo,
+      tipoDispositivo: tipo,
+      accesorio_para: meta.accesorioPara || eq.accesorio_para || '',
+      accesorioPara: meta.accesorioPara || eq.accesorioPara || '',
+      accesorio_tipo: meta.accesorioTipo || eq.accesorio_tipo || '',
+      accesorioTipo: meta.accesorioTipo || eq.accesorioTipo || '',
       marca: eq.marca || 'Motorola',
       modelo: eq.modelo || '',
-      numero_serie: eq.numero_serie || eq.serie || '',
-      serie: eq.numero_serie || eq.serie || '',
-      banda: eq.banda || 'VHF',
+      numero_serie: eq.numero_serie || eq.serie || (isAccSuelto ? 'SIN SERIE' : ''),
+      serie: eq.numero_serie || eq.serie || (isAccSuelto ? 'SIN SERIE' : ''),
+      banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
       falla_declarada_cliente: eq.falla_declarada_cliente || '',
       costo_servicio: eq.costo_servicio !== undefined ? eq.costo_servicio : 150,
       descripcion_servicio: eq.descripcion_servicio || 'Mantenimiento preventivo y calibración RF',

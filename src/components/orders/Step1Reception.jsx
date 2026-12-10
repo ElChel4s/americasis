@@ -7,7 +7,16 @@ import ImageCropModal from '@/components/modals/ImageCropModal';
 import BarcodeScannerModal from '@/components/modals/BarcodeScannerModal';
 import EquipmentTabs from '@/components/orders/EquipmentTabs';
 import { OrdersService } from '@/lib/services/orders.service';
-import { TIPOS_DISPOSITIVO, CATALOGOS_ACCESORIOS_POR_TIPO, getDeviceType, getDevicePrefix } from '@/lib/utils/deviceType';
+import {
+  TIPOS_DISPOSITIVO,
+  ACCESORIOS_SUELTOS_DESTINOS,
+  ACCESORIOS_SUELTOS_TIPOS,
+  CATALOGOS_ACCESORIOS_POR_TIPO,
+  getDeviceType,
+  getDevicePrefix,
+  parseEquipoMetadata,
+  serializeEquipoMetadata
+} from '@/lib/utils/deviceType';
 
 const MARCAS_RADIO = ['Motorola', 'Vertex Standard', 'Yaesu', 'Kenwood', 'Icom', 'Hytera', 'Baofeng', 'Otro'];
 const MODELOS_COMUNES = ['DEP450', 'PRO5150', 'EP450', 'DGM4100', 'DGP8550', 'VX-2100', 'VX-2200', 'FT-2980R', 'EM200', 'FTM-3100'];
@@ -57,12 +66,14 @@ export default function Step1Reception({
   const fileInputRef = useRef(null);
 
   const equipo = formData.equipos[activeEquipoIndex] || {};
+  const metaEquipo = parseEquipoMetadata(equipo);
   const currentTipo = getDeviceType(equipo);
+  const isAccesorioSuelto = currentTipo === 'Accesorio Suelto';
   const catalogoActivo = currentTipo === 'Radio Móvil / Base'
     ? CATALOGOS_ACCESORIOS_POR_TIPO['Radio Móvil / Base']
     : (currentTipo === 'Repetidora / Estación Base'
       ? CATALOGOS_ACCESORIOS_POR_TIPO['Repetidora / Estación Base']
-      : catalogoRecepcion);
+      : (isAccesorioSuelto ? [] : catalogoRecepcion));
 
   const handleAgregarAccesorio = (e) => {
     if (e) e.preventDefault();
@@ -353,10 +364,35 @@ export default function Step1Reception({
                   value={equipo.tipo_dispositivo || currentTipo}
                   onChange={(e) => {
                     const nuevoTipo = e.target.value;
-                    updateEquipo(activeEquipoIndex, { 
-                      tipo_dispositivo: nuevoTipo,
-                      tipoDispositivo: nuevoTipo
-                    });
+                    if (nuevoTipo === 'Accesorio Suelto') {
+                      const nextEq = {
+                        ...equipo,
+                        tipo_dispositivo: nuevoTipo,
+                        tipoDispositivo: nuevoTipo,
+                        banda: 'OTRA',
+                        accesorio_para: metaEquipo.accesorioPara || 'Handy',
+                        accesorioPara: metaEquipo.accesorioPara || 'Handy',
+                        accesorio_tipo: metaEquipo.accesorioTipo || 'Cargador de mesa completo',
+                        accesorioTipo: metaEquipo.accesorioTipo || 'Cargador de mesa completo',
+                        serie: equipo.serie && equipo.serie.trim() ? equipo.serie : 'SIN SERIE',
+                        numero_serie: equipo.numero_serie && equipo.numero_serie.trim() ? equipo.numero_serie : 'SIN SERIE',
+                        accesoriosRecepcion: {},
+                        accesorios: []
+                      };
+                      nextEq.notas_adicionales = serializeEquipoMetadata(nextEq);
+                      updateEquipo(activeEquipoIndex, nextEq);
+                    } else {
+                      const nextEq = {
+                        ...equipo,
+                        tipo_dispositivo: nuevoTipo,
+                        tipoDispositivo: nuevoTipo,
+                        banda: equipo.banda === 'OTRA' || !equipo.banda ? 'VHF' : equipo.banda,
+                        serie: equipo.serie === 'SIN SERIE' ? '' : (equipo.serie || ''),
+                        numero_serie: equipo.numero_serie === 'SIN SERIE' ? '' : (equipo.numero_serie || '')
+                      };
+                      nextEq.notas_adicionales = serializeEquipoMetadata(nextEq);
+                      updateEquipo(activeEquipoIndex, nextEq);
+                    }
                   }}
                 >
                   {TIPOS_DISPOSITIVO.map(t => (
@@ -376,11 +412,11 @@ export default function Step1Reception({
                 </select>
               </div>
               <div>
-                <label className="input-label">Modelo</label>
+                <label className="input-label">{isAccesorioSuelto ? 'Modelo Compatible' : 'Modelo'}</label>
                 <input 
                   type="text" 
                   list="modelos-comunes-list"
-                  placeholder="Ej. DEP450, VX-2100, FTM-3100"
+                  placeholder={isAccesorioSuelto ? 'Ej. DEP450, PMLN5228, EM200' : 'Ej. DEP450, VX-2100, FTM-3100'}
                   className="input-field uppercase font-bold text-gray-900"
                   value={equipo.modelo || ''}
                   onChange={(e) => {
@@ -402,12 +438,112 @@ export default function Step1Reception({
               </div>
             </div>
 
+            {/* Campos específicos cuando es Accesorio Suelto */}
+            {isAccesorioSuelto && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-amber-50/70 border border-amber-200/80 animate-slideUp">
+                <div>
+                  <label className="input-label">¿Para qué equipo es?</label>
+                  <div className="flex gap-2 h-[46px]">
+                    {ACCESORIOS_SUELTOS_DESTINOS.map((dest) => {
+                      const activeDest = (metaEquipo.accesorioPara || 'Handy') === dest;
+                      return (
+                        <button
+                          key={dest}
+                          type="button"
+                          onClick={() => {
+                            const nextEq = {
+                              ...equipo,
+                              tipo_dispositivo: 'Accesorio Suelto',
+                              accesorio_para: dest,
+                              accesorioPara: dest
+                            };
+                            nextEq.notas_adicionales = serializeEquipoMetadata(nextEq);
+                            updateEquipo(activeEquipoIndex, nextEq);
+                          }}
+                          className={`flex-1 rounded-xl border-2 font-bold text-xs transition-all cursor-pointer ${
+                            activeDest
+                              ? 'bg-[#E30613] text-white border-[#E30613] shadow-sm'
+                              : 'bg-white text-gray-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          Para {dest === 'Radio Móvil / Base' ? 'Radio Móvil' : dest}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="input-label">Tipo de Accesorio Suelto</label>
+                  {(() => {
+                    const currentAccTipo = metaEquipo.accesorioTipo || 'Cargador de mesa completo';
+                    const isPreset = ACCESORIOS_SUELTOS_TIPOS.includes(currentAccTipo) && currentAccTipo !== 'Otro';
+                    const selectVal = isPreset ? currentAccTipo : 'Otro';
+
+                    return (
+                      <div className="space-y-2">
+                        <select
+                          className="input-field cursor-pointer font-semibold text-gray-800 bg-white"
+                          value={selectVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const nextTipoText = val === 'Otro' ? '' : val;
+                            const nextEq = {
+                              ...equipo,
+                              tipo_dispositivo: 'Accesorio Suelto',
+                              accesorio_tipo: nextTipoText,
+                              accesorioTipo: nextTipoText
+                            };
+                            nextEq.notas_adicionales = serializeEquipoMetadata(nextEq);
+                            updateEquipo(activeEquipoIndex, nextEq);
+                          }}
+                        >
+                          {ACCESORIOS_SUELTOS_TIPOS.map((t) => (
+                            <option key={t} value={t}>{t}</option>
+                          ))}
+                        </select>
+                        {selectVal === 'Otro' && (
+                          <input
+                            type="text"
+                            placeholder="Especifique el accesorio (ej. Eliminador de batería, Cable programación...)"
+                            className="input-field bg-white text-xs font-semibold"
+                            value={currentAccTipo === 'Otro' ? '' : currentAccTipo}
+                            onChange={(e) => {
+                              const nextEq = {
+                                ...equipo,
+                                tipo_dispositivo: 'Accesorio Suelto',
+                                accesorio_tipo: e.target.value,
+                                accesorioTipo: e.target.value
+                              };
+                              nextEq.notas_adicionales = serializeEquipoMetadata(nextEq);
+                              updateEquipo(activeEquipoIndex, nextEq);
+                            }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+
             {/* Serial Number y Banda */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className={`grid grid-cols-1 ${isAccesorioSuelto ? '' : 'sm:grid-cols-2'} gap-4`}>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="input-label mb-0">Número de Serie (S/N)</label>
+                  <label className="input-label mb-0">
+                    {isAccesorioSuelto ? 'Número de Serie (Opcional)' : 'Número de Serie (S/N)'}
+                  </label>
                   <div className="flex items-center gap-1.5">
+                    {isAccesorioSuelto && (
+                      <button
+                        type="button"
+                        onClick={() => updateEquipo(activeEquipoIndex, { serie: 'SIN SERIE', numero_serie: 'SIN SERIE' })}
+                        className="text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded-lg border border-slate-300 transition-all cursor-pointer"
+                      >
+                        SIN SERIE
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setIsBarcodeModalOpen(true)}
@@ -417,26 +553,31 @@ export default function Step1Reception({
                       <Smartphone size={13} className="text-red-600" />
                       <span>Escanear con Celular</span>
                     </button>
-                    <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                      <ScanLine size={11} className="text-emerald-600" />
-                      Pistola USB
-                    </span>
+                    {!isAccesorioSuelto && (
+                      <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                        <ScanLine size={11} className="text-emerald-600" />
+                        Pistola USB
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-2">
                   <input 
                     type="text" 
                     id={`input-serie-equipo-${activeEquipoIndex}`}
-                    placeholder="Dispare pistola o ingrese S/N..."
+                    placeholder={isAccesorioSuelto ? 'SIN SERIE (opcional)...' : 'Dispare pistola o ingrese S/N...'}
                     className="input-field flex-1 font-mono text-base sm:text-lg uppercase tracking-wider border-2 focus:border-red-500"
                     value={equipo.serie || ''}
-                    onChange={(e) => updateEquipo(activeEquipoIndex, { serie: e.target.value.toUpperCase() })}
+                    onChange={(e) => {
+                      const v = e.target.value.toUpperCase();
+                      updateEquipo(activeEquipoIndex, { serie: v, numero_serie: v });
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         const val = e.target.value.trim().toUpperCase();
                         if (val) {
-                          updateEquipo(activeEquipoIndex, { serie: val });
+                          updateEquipo(activeEquipoIndex, { serie: val, numero_serie: val });
                         }
                       }
                     }}
@@ -452,33 +593,35 @@ export default function Step1Reception({
                   </button>
                 </div>
               </div>
-              <div>
-                <label className="input-label">Banda de Frecuencia</label>
-                <div className="flex gap-2 h-[58px]">
-                  <button
-                    type="button"
-                    onClick={() => updateEquipo(activeEquipoIndex, { banda: 'VHF' })}
-                    className={`flex-1 rounded-xl border-2 font-bold text-sm transition-all ${
-                      equipo.banda === 'VHF' 
-                        ? 'bg-primary-500 text-white border-primary-500 shadow-md shadow-primary-500/20' 
-                        : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted hover:border-muted-foreground/30'
-                    }`}
-                  >
-                    VHF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateEquipo(activeEquipoIndex, { banda: 'UHF' })}
-                    className={`flex-1 rounded-xl border-2 font-bold text-sm transition-all ${
-                      equipo.banda === 'UHF' 
-                        ? 'bg-primary-500 text-white border-primary-500 shadow-md shadow-primary-500/20' 
-                        : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted hover:border-muted-foreground/30'
-                    }`}
-                  >
-                    UHF
-                  </button>
+              {!isAccesorioSuelto && (
+                <div>
+                  <label className="input-label">Banda de Frecuencia</label>
+                  <div className="flex gap-2 h-[58px]">
+                    <button
+                      type="button"
+                      onClick={() => updateEquipo(activeEquipoIndex, { banda: 'VHF' })}
+                      className={`flex-1 rounded-xl border-2 font-bold text-sm transition-all ${
+                        equipo.banda === 'VHF' 
+                          ? 'bg-primary-500 text-white border-primary-500 shadow-md shadow-primary-500/20' 
+                          : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted hover:border-muted-foreground/30'
+                      }`}
+                    >
+                      VHF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateEquipo(activeEquipoIndex, { banda: 'UHF' })}
+                      className={`flex-1 rounded-xl border-2 font-bold text-sm transition-all ${
+                        equipo.banda === 'UHF' 
+                          ? 'bg-primary-500 text-white border-primary-500 shadow-md shadow-primary-500/20' 
+                          : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted hover:border-muted-foreground/30'
+                      }`}
+                    >
+                      UHF
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Falla declarada por el cliente */}
@@ -497,7 +640,25 @@ export default function Step1Reception({
 
         {/* Right Column: Accessories + Images */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Accessories Check-in */}
+          {/* Accessories Check-in (oculto cuando es Accesorio Suelto) */}
+          {isAccesorioSuelto ? (
+            <div className="bg-amber-50/70 border border-amber-200/90 rounded-2xl shadow-sm p-5 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <Settings2 size={16} className="text-[#E30613]" />
+                <h3 className="text-gray-900 font-bold text-sm">
+                  Ingreso de Accesorio Suelto
+                </h3>
+              </div>
+              <p className="text-xs text-gray-700 leading-relaxed">
+                Este ítem se registra sin cuerpo de radio, sin banda VHF/UHF y sin checklist de antena/batería/clip.
+              </p>
+              <div className="text-xs bg-white/90 border border-amber-200 rounded-xl p-3 space-y-1 text-gray-800">
+                <p><strong>Accesorio:</strong> {metaEquipo.accesorioTipo || 'Accesorio'}</p>
+                <p><strong>Compatible con:</strong> Para {metaEquipo.accesorioPara === 'Radio Móvil / Base' ? 'Radio Móvil' : (metaEquipo.accesorioPara || 'Handy')} {equipo.marca || ''} {equipo.modelo || ''}</p>
+                <p><strong>Serie:</strong> {equipo.serie || 'SIN SERIE'}</p>
+              </div>
+            </div>
+          ) : (
           <div className="bg-white border border-slate-200/90 rounded-2xl shadow-sm overflow-hidden flex flex-col">
             <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
               <div className="flex items-center gap-2">
@@ -752,6 +913,7 @@ export default function Step1Reception({
               </form>
             </div>
           </div>
+          )}
 
           {/* Evidencias Fotográficas con Celular (QR) y en Vivo */}
           <div className="bg-white border border-slate-200/90 rounded-2xl shadow-sm p-4 sm:p-5 space-y-3">

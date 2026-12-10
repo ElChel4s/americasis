@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowLeft, Send, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import Step1Reception from '@/components/orders/Step1Reception';
 import { OrdersService } from '@/lib/services/orders.service';
+import { getDeviceType, serializeEquipoMetadata } from '@/lib/utils/deviceType';
 
 const DEFAULT_EQUIPO = (index) => ({
   id: Date.now() + index,
@@ -118,18 +119,23 @@ export default function NuevaOrdenPage() {
     try {
       // 1. Sanitizar y mapear el payload (eliminar objetos File no serializables y transformar accesorios)
       const equiposSanitizados = formData.equipos.map((eq, i) => {
-        const accs = Array.isArray(eq.accesorios) && eq.accesorios.length > 0
-          ? eq.accesorios
-          : Object.entries(eq.accesoriosRecepcion || {}).map(([nombre, presencia]) => ({
-              accesorio_nombre: nombre,
-              presencia: presencia || 'CON',
-              antena_estado: eq.antenaEstado || null,
-              antena_modelo_sugerido: eq.antenaModelo || null,
-              bateria_modelo: eq.bateriaModelo || null,
-              bateria_serie: eq.bateriaSerie || null,
-              bateria_porcentaje_carga: parseInt(eq.bateriaCarga, 10) || null,
-              otros_descripcion: eq.otrosDescripcion || null
-            }));
+        const tipo = getDeviceType(eq);
+        const isAccSuelto = tipo === 'Accesorio Suelto';
+
+        const accs = isAccSuelto
+          ? []
+          : (Array.isArray(eq.accesorios) && eq.accesorios.length > 0
+              ? eq.accesorios
+              : Object.entries(eq.accesoriosRecepcion || {}).map(([nombre, presencia]) => ({
+                  accesorio_nombre: nombre,
+                  presencia: presencia || 'CON',
+                  antena_estado: eq.antenaEstado || null,
+                  antena_modelo_sugerido: eq.antenaModelo || null,
+                  bateria_modelo: eq.bateriaModelo || null,
+                  bateria_serie: eq.bateriaSerie || null,
+                  bateria_porcentaje_carga: parseInt(eq.bateriaCarga, 10) || null,
+                  otros_descripcion: eq.otrosDescripcion || null
+                })));
 
         const imagenesSanitizadas = (eq.imagenes || []).map((img, imgIdx) => ({
           id: img.id || `img-${i}-${imgIdx}-${Date.now()}`,
@@ -139,18 +145,26 @@ export default function NuevaOrdenPage() {
           sizeKb: img.sizeKb || null
         }));
 
+        const rawSerie = (eq.serie || eq.numero_serie || '').toUpperCase().trim();
+        const serieFinal = rawSerie || (isAccSuelto ? 'SIN SERIE' : `SER-${Date.now()}-${i}`);
+
         return {
           id: eq.id,
           orden_indice: i + 1,
+          tipo_dispositivo: eq.tipo_dispositivo || tipo,
+          tipoDispositivo: eq.tipoDispositivo || eq.tipo_dispositivo || tipo,
+          accesorio_para: eq.accesorio_para || eq.accesorioPara || '',
+          accesorio_tipo: eq.accesorio_tipo || eq.accesorioTipo || '',
+          notas_adicionales: serializeEquipoMetadata({ ...eq, tipo_dispositivo: eq.tipo_dispositivo || tipo }),
           marca: eq.marca || 'Motorola',
           modelo: eq.modelo || '',
-          numero_serie: (eq.serie || eq.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-          serie: (eq.serie || eq.numero_serie || `SER-${Date.now()}-${i}`).toUpperCase().trim(),
-          banda: eq.banda || 'VHF',
+          numero_serie: serieFinal,
+          serie: serieFinal,
+          banda: isAccSuelto ? 'OTRA' : (eq.banda || 'VHF'),
           falla_declarada_cliente: eq.falla_declarada_cliente || '',
           estado_individual: 'RECIBIDO',
           accesorios: accs,
-          accesoriosRecepcion: eq.accesoriosRecepcion || {},
+          accesoriosRecepcion: isAccSuelto ? {} : (eq.accesoriosRecepcion || {}),
           imagenes: imagenesSanitizadas
         };
       });

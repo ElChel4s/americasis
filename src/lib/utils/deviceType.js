@@ -6,7 +6,23 @@
 export const TIPOS_DISPOSITIVO = [
   'Handy / Portátil',
   'Radio Móvil / Base',
-  'Repetidora / Estación Base'
+  'Repetidora / Estación Base',
+  'Accesorio Suelto'
+];
+
+export const ACCESORIOS_SUELTOS_DESTINOS = [
+  'Handy',
+  'Radio Móvil / Base'
+];
+
+export const ACCESORIOS_SUELTOS_TIPOS = [
+  'Cargador de mesa completo',
+  'Base de cargador',
+  'Transformador / Fuente de poder',
+  'Micrófono de palma',
+  'Antena',
+  'Batería',
+  'Otro'
 ];
 
 export const CATALOGOS_ACCESORIOS_POR_TIPO = {
@@ -35,7 +51,8 @@ export const CATALOGOS_ACCESORIOS_POR_TIPO = {
     'Soporte de Rack',
     'Jumpers / Conectores RF',
     'Otros'
-  ]
+  ],
+  'Accesorio Suelto': []
 };
 
 /**
@@ -89,9 +106,72 @@ const PATRONES_REPETIDORA = [
 ];
 
 /**
+ * Extrae metadatos estructurados guardados en campos directos o serializados en `notas_adicionales`
+ * (retrocompatible con la columna TEXT existente en `orden_equipos`).
+ * @param {Object} equipo
+ */
+export function parseEquipoMetadata(equipo = {}) {
+  const notas = typeof equipo?.notas_adicionales === 'string' ? equipo.notas_adicionales : '';
+  const matchTipo = notas.match(/TIPO_DISPOSITIVO:\s*([^;\n\]]+)/i);
+  const matchPara = notas.match(/ACCESORIO_PARA:\s*([^;\n\]]+)/i);
+  const matchAccTipo = notas.match(/ACCESORIO_TIPO:\s*([^;\n\]]+)/i);
+  const matchOmitBat = notas.match(/OMITIR_BAT_COT:\s*(true|1)/i);
+  const matchOmitAnt = notas.match(/OMITIR_ANT_COT:\s*(true|1)/i);
+
+  const rawTipo = equipo?.tipo_dispositivo || equipo?.tipoDispositivo || (matchTipo?.[1]?.trim() || '');
+  const tipoDispositivo = TIPOS_DISPOSITIVO.includes(rawTipo) ? rawTipo : '';
+
+  const accesorioPara = (equipo?.accesorio_para || equipo?.accesorioPara || matchPara?.[1] || '').trim();
+  const accesorioTipo = (equipo?.accesorio_tipo || equipo?.accesorioTipo || matchAccTipo?.[1] || '').trim();
+
+  const notasLimpias = notas
+    .replace(/\[META:[^\]]+\]\s*\n?/gi, '')
+    .replace(/TIPO_DISPOSITIVO:\s*[^;\n]+;?\s*/gi, '')
+    .replace(/ACCESORIO_PARA:\s*[^;\n]+;?\s*/gi, '')
+    .replace(/ACCESORIO_TIPO:\s*[^;\n]+;?\s*/gi, '')
+    .replace(/OMITIR_BAT_COT:\s*(?:true|false|1|0);?\s*/gi, '')
+    .replace(/OMITIR_ANT_COT:\s*(?:true|false|1|0);?\s*/gi, '')
+    .trim();
+
+  return {
+    tipoDispositivo,
+    accesorioPara,
+    accesorioTipo,
+    bateriaOmitidaCotizacion: Boolean(equipo?.bateria_omitida_cotizacion || matchOmitBat),
+    antenaOmitidaCotizacion: Boolean(equipo?.antena_omitida_cotizacion || matchOmitAnt),
+    notasLimpias
+  };
+}
+
+/**
+ * Serializa metadatos estructurados dentro de `notas_adicionales` preservando notas libres del técnico.
+ * @param {Object} equipo
+ * @returns {string}
+ */
+export function serializeEquipoMetadata(equipo = {}) {
+  const { notasLimpias, accesorioPara, accesorioTipo, bateriaOmitidaCotizacion, antenaOmitidaCotizacion } = parseEquipoMetadata(equipo);
+  const tipo = equipo?.tipo_dispositivo || equipo?.tipoDispositivo || '';
+  const tags = [];
+
+  if (tipo && TIPOS_DISPOSITIVO.includes(tipo)) {
+    tags.push(`TIPO_DISPOSITIVO: ${tipo}`);
+  }
+  if (tipo === 'Accesorio Suelto') {
+    if (accesorioPara) tags.push(`ACCESORIO_PARA: ${accesorioPara}`);
+    if (accesorioTipo) tags.push(`ACCESORIO_TIPO: ${accesorioTipo}`);
+  }
+  if (bateriaOmitidaCotizacion) tags.push('OMITIR_BAT_COT: true');
+  if (antenaOmitidaCotizacion) tags.push('OMITIR_ANT_COT: true');
+
+  const metaHeader = tags.length > 0 ? `[META:${tags.join('; ')}]` : '';
+  if (metaHeader && notasLimpias) return `${metaHeader}\n${notasLimpias}`;
+  return metaHeader || notasLimpias || '';
+}
+
+/**
  * Determina el tipo de dispositivo normalizado de un equipo
  * @param {Object} equipo
- * @returns {'Handy / Portátil' | 'Radio Móvil / Base' | 'Repetidora / Estación Base'}
+ * @returns {'Handy / Portátil' | 'Radio Móvil / Base' | 'Repetidora / Estación Base' | 'Accesorio Suelto'}
  */
 export function getDeviceType(equipo = {}) {
   // 1. Si viene explícito en tipo_dispositivo o tipoDispositivo
@@ -102,7 +182,7 @@ export function getDeviceType(equipo = {}) {
 
   // 2. Si fue serializado en notas_adicionales
   if (equipo.notas_adicionales && typeof equipo.notas_adicionales === 'string') {
-    const match = equipo.notas_adicionales.match(/TIPO_DISPOSITIVO:\s*([^;\n]+)/i);
+    const match = equipo.notas_adicionales.match(/TIPO_DISPOSITIVO:\s*([^;\n\]]+)/i);
     if (match && match[1]) {
       const parsed = match[1].trim();
       if (TIPOS_DISPOSITIVO.includes(parsed)) return parsed;
@@ -133,24 +213,58 @@ export function getDeviceType(equipo = {}) {
 /**
  * Retorna el prefijo formal para títulos y redacciones
  * @param {Object|string} equipoOrType
- * @returns {string} 'Radio Móvil' | 'Handy' | 'Repetidora'
+ * @returns {string} 'Radio Móvil' | 'Handy' | 'Repetidora' | 'Accesorio'
  */
 export function getDevicePrefix(equipoOrType) {
   const tipo = typeof equipoOrType === 'string' ? equipoOrType : getDeviceType(equipoOrType);
   if (tipo === 'Radio Móvil / Base') return 'Radio Móvil';
   if (tipo === 'Repetidora / Estación Base') return 'Repetidora';
+  if (tipo === 'Accesorio Suelto') return 'Accesorio';
   return 'Handy';
 }
 
 /**
  * Retorna la etiqueta formateada para identificación de equipo
- * Ej: "Radio Móvil Yaesu FTM-3100" o "Handy Motorola DEP450"
+ * Ej: "Radio Móvil Yaesu FTM-3100", "Handy Motorola DEP450" o "Cargador de mesa completo (Para Handy) Motorola DEP-250"
  */
 export function getDeviceFullLabel(equipo = {}, fallbackIdx = 1) {
+  const tipo = getDeviceType(equipo);
+  const marca = (equipo.marca || 'Motorola').trim();
+  const modelo = (equipo.modelo || (tipo === 'Accesorio Suelto' ? '' : `Equipo #${fallbackIdx}`)).trim();
+
+  if (tipo === 'Accesorio Suelto') {
+    const meta = parseEquipoMetadata(equipo);
+    const accTipo = meta.accesorioTipo || 'Accesorio';
+    const paraLabel = meta.accesorioPara === 'Radio Móvil / Base' ? 'Radio Móvil' : (meta.accesorioPara || 'Handy');
+    return `${accTipo} (Para ${paraLabel})${marca ? ` ${marca}` : ''}${modelo ? ` ${modelo}` : ''}`.trim();
+  }
+
+  const prefix = getDevicePrefix(equipo);
+  return `${prefix} ${marca} ${modelo}`.trim();
+}
+
+/**
+ * Formatea el título con serie para Sección 2, Costo del Servicio y tarjetas de equipo.
+ * @param {Object} equipo
+ * @param {Object} options { includeBand?: boolean }
+ * @returns {string}
+ */
+export function formatEquipoHeaderWithSerial(equipo = {}, { includeBand = true } = {}) {
+  const tipo = getDeviceType(equipo);
+  const serie = (equipo.serie || equipo.numero_serie || (tipo === 'Accesorio Suelto' ? 'SIN SERIE' : 'S/N')).trim();
+
+  if (tipo === 'Accesorio Suelto') {
+    const label = getDeviceFullLabel(equipo);
+    return `${label} – Serie: ${serie}`;
+  }
+
   const prefix = getDevicePrefix(equipo);
   const marca = (equipo.marca || 'Motorola').trim();
-  const modelo = (equipo.modelo || `Equipo #${fallbackIdx}`).trim();
-  return `${prefix} ${marca} ${modelo}`.trim();
+  const modelo = (equipo.modelo || 'Radio').trim();
+  const banda = (equipo.banda || 'VHF').trim();
+  return includeBand
+    ? `${prefix} ${marca} ${modelo} ${banda} – Serie: ${serie}`
+    : `${prefix} ${marca} ${modelo} – Serie: ${serie}`;
 }
 
 /**
@@ -164,7 +278,7 @@ export function formatEquipmentReceptionText(equipo = {}) {
   const marca = (equipo.marca || 'Motorola').trim();
   const modelo = (equipo.modelo || 'Radio').trim();
   const banda = (equipo.banda || 'VHF').trim();
-  const serie = (equipo.serie || equipo.numero_serie || 'S/N').trim();
+  const serie = (equipo.serie || equipo.numero_serie || (tipo === 'Accesorio Suelto' ? 'SIN SERIE' : 'S/N')).trim();
   const acc = equipo.accesoriosRecepcion || {};
 
   const fallaRaw = String(
@@ -177,6 +291,12 @@ export function formatEquipmentReceptionText(equipo = {}) {
   const fallaTxt = (fallaLimpia && !['ninguna', 'ninguno', 's/f', 'sin falla'].includes(fallaLimpia.toLowerCase()))
     ? ` (Falla reportada: ${fallaLimpia}).`
     : '';
+
+  // Caso Especial: Accesorio Suelto (sin banda VHF/UHF ni checklist de batería/antena/clip)
+  if (tipo === 'Accesorio Suelto') {
+    const header = formatEquipoHeaderWithSerial(equipo, { includeBand: false });
+    return `${header}.${fallaTxt ? `${fallaTxt}` : ''}`;
+  }
 
   // Caso A: Radio Móvil / Base
   if (tipo === 'Radio Móvil / Base') {
@@ -379,7 +499,9 @@ export function buildHardwareDiagnosticBullets(equipo = {}) {
   );
 
   let hasBattery = false;
-  if (
+  if (tipo === 'Accesorio Suelto') {
+    hasBattery = batRepForcePresent;
+  } else if (
     batPresExplicitRaw === 'SIN' ||
     equipo.bateria_estado === 'SIN_BATERIA' ||
     equipo.bateriaEstado === 'SIN_BATERIA'
@@ -461,7 +583,9 @@ export function buildHardwareDiagnosticBullets(equipo = {}) {
   );
 
   let hasAntenna = false;
-  if (antAccPres === 'SIN' || antRecObjPres === 'SIN') {
+  if (tipo === 'Accesorio Suelto') {
+    hasAntenna = antRepForcePresent;
+  } else if (antAccPres === 'SIN' || antRecObjPres === 'SIN') {
     hasAntenna = antRepForcePresent;
   } else {
     hasAntenna = Boolean(
@@ -518,9 +642,19 @@ export function buildHardwareDiagnosticBullets(equipo = {}) {
     if (low.includes('bater') || low.includes('anten')) return;
 
     const condicion = r.estado_condicion;
+    const detalleRaw = String(r.falla_detalle || '').trim();
+    const detalleLower = detalleRaw.toLowerCase();
+    const esDetalleRedundante = !detalleRaw ||
+      detalleLower === 'se sugiere reemplazo' ||
+      detalleLower === 'dañado/roto' ||
+      detalleLower === 'danado/roto' ||
+      detalleLower === 'desgaste operativo';
+
     if (r.se_reemplaza || condicion === 'Se sugiere reemplazo') {
       otherAccessoryBullets.push(
-        `Se sugiere reemplazo de ${nombre} (${r.falla_detalle || condicion || 'Desgaste operativo'}).`
+        esDetalleRedundante
+          ? `Se sugiere reemplazo de ${nombre}.`
+          : `Se sugiere reemplazo de ${nombre} (${detalleRaw}).`
       );
     } else if (condicion === 'Dañado/Roto') {
       otherAccessoryBullets.push(`El equipo presenta ${nombre} dañado/roto.`);
@@ -538,6 +672,139 @@ export function buildHardwareDiagnosticBullets(equipo = {}) {
     antennaBullet,
     otherAccessoryBullets,
     allBullets
+  };
+}
+
+/**
+ * Consolida y opcionalmente agrupa accesorios/repuestos cotizados en todos los equipos de la orden,
+ * separando estrictamente ítems obligatorios (Subtotal 2) de ítems opcionales.
+ * @param {Array} equipos
+ * @param {string} moneda
+ * @param {{ agrupar?: boolean }} options
+ */
+export function agruparAccesoriosCotizados(equipos = [], moneda = 'BOB', { agrupar = true } = {}) {
+  const rawItems = [];
+
+  (equipos || []).forEach((eq, eqIdx) => {
+    if (!eq) return;
+    const meta = parseEquipoMetadata(eq);
+    const reps = Array.isArray(eq.repuestos)
+      ? eq.repuestos
+      : (Array.isArray(eq.repuestos_cotizados)
+          ? eq.repuestos_cotizados
+          : (Array.isArray(eq.equipo_repuestos_cotizados) ? eq.equipo_repuestos_cotizados : []));
+
+    const eqLabel = getDeviceFullLabel(eq, eqIdx + 1);
+
+    reps.forEach((rep, repIdx) => {
+      if (!rep || !rep.se_reemplaza) return;
+      const nombre = String(rep.nombre || rep.descripcion || 'Repuesto / Accesorio').trim();
+      const modeloRef = String(rep.repuesto_sugerido || rep.modelo_compatible || '').trim();
+      rawItems.push({
+        id: rep.id || `rep-${eqIdx}-${repIdx}`,
+        equipoIdx: eqIdx,
+        repIndex: repIdx,
+        equipoNombre: eqLabel,
+        nombre,
+        modeloRef,
+        cantidad: Math.max(1, parseInt(rep.cantidad, 10) || 1),
+        precio: parseFloat(rep.precio) || 0,
+        es_opcional: Boolean(rep.es_opcional),
+        origen: rep.es_manual ? 'manual' : 'fase2'
+      });
+    });
+
+    // Fallback Fase 1 solo si el ítem no existe en repuestos ni fue omitido explícitamente en Fase 3
+    if (
+      !meta.antenaOmitidaCotizacion &&
+      eq.antenaEstado === 'REEMPLAZO' &&
+      !reps.some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('anten'))
+    ) {
+      rawItems.push({
+        id: `ant-${eqIdx}`,
+        equipoIdx: eqIdx,
+        repIndex: -1,
+        equipoNombre: eqLabel,
+        nombre: `Antena ${eq.banda || 'VHF'} (${eq.antenaModelo || 'Original'})`,
+        modeloRef: eq.antenaModelo || '',
+        cantidad: 1,
+        precio: moneda === 'USD' ? 25 : 175,
+        es_opcional: true,
+        origen: 'fase1'
+      });
+    }
+
+    if (
+      !meta.bateriaOmitidaCotizacion &&
+      getDeviceType(eq) !== 'Accesorio Suelto' &&
+      (eq.bateriaEstado === 'REEMPLAZO' || (eq.bateriaCarga !== null && eq.bateriaCarga !== undefined && parseInt(eq.bateriaCarga, 10) < 50)) &&
+      !reps.some(r => (r.nombre || r.descripcion || '').toLowerCase().includes('bater'))
+    ) {
+      rawItems.push({
+        id: `bat-${eqIdx}`,
+        equipoIdx: eqIdx,
+        repIndex: -1,
+        equipoNombre: eqLabel,
+        nombre: `Batería Li-Ion ${eq.bateriaModelo || 'Alta Capacidad'}`,
+        modeloRef: eq.bateriaModelo || '',
+        cantidad: 1,
+        precio: moneda === 'USD' ? 55 : 380,
+        es_opcional: false,
+        origen: 'fase1'
+      });
+    }
+  });
+
+  if (!agrupar) {
+    const todos = rawItems.map(item => ({
+      ...item,
+      origenItems: [item],
+      equiposLabels: [item.equipoNombre],
+      agrupado: false
+    }));
+    const obligatorios = todos.filter(i => !i.es_opcional);
+    const opcionales = todos.filter(i => i.es_opcional);
+    const subtotalObligatorios = obligatorios.reduce((s, i) => s + (i.cantidad * i.precio), 0);
+    const subtotalOpcionales = opcionales.reduce((s, i) => s + (i.cantidad * i.precio), 0);
+    return { todos, obligatorios, opcionales, subtotalObligatorios, subtotalOpcionales };
+  }
+
+  const groupMap = new Map();
+  rawItems.forEach(item => {
+    const normNombre = item.nombre.toLowerCase().replace(/\s+/g, ' ').trim();
+    const normModelo = item.modeloRef.toLowerCase().replace(/\s+/g, ' ').trim();
+    const key = `${normNombre}|${normModelo}|${Number(item.precio).toFixed(2)}|${item.es_opcional ? '1' : '0'}`;
+
+    if (groupMap.has(key)) {
+      const grp = groupMap.get(key);
+      grp.cantidad += item.cantidad;
+      grp.origenItems.push(item);
+      if (!grp.equiposLabels.includes(item.equipoNombre)) {
+        grp.equiposLabels.push(item.equipoNombre);
+      }
+      grp.agrupado = grp.origenItems.length > 1;
+    } else {
+      groupMap.set(key, {
+        ...item,
+        origenItems: [item],
+        equiposLabels: [item.equipoNombre],
+        agrupado: false
+      });
+    }
+  });
+
+  const todos = Array.from(groupMap.values());
+  const obligatorios = todos.filter(i => !i.es_opcional);
+  const opcionales = todos.filter(i => i.es_opcional);
+  const subtotalObligatorios = obligatorios.reduce((s, i) => s + (i.cantidad * i.precio), 0);
+  const subtotalOpcionales = opcionales.reduce((s, i) => s + (i.cantidad * i.precio), 0);
+
+  return {
+    todos,
+    obligatorios,
+    opcionales,
+    subtotalObligatorios,
+    subtotalOpcionales
   };
 }
 

@@ -33,7 +33,7 @@ import QrMobileModal from '@/components/modals/QrMobileModal';
 import ImageCropModal from '@/components/modals/ImageCropModal';
 import RepuestoCombobox from '@/components/common/RepuestoCombobox';
 import { OrdersService } from '@/lib/services/orders.service';
-import { generarDescripcionServicio, buildHardwareDiagnosticBullets, getDeviceType } from '@/lib/utils/deviceType';
+import { generarDescripcionServicio, buildHardwareDiagnosticBullets, getDeviceType, parseEquipoMetadata, serializeEquipoMetadata } from '@/lib/utils/deviceType';
 
 // Lista de los 10 accesorios estándar requeridos
 const ACCESORIOS_DEFAULT = [
@@ -279,10 +279,13 @@ export default function Step2Diagnosis({
   const accsRecepcion = equipo.accesoriosRecepcion || {};
   const batAccRecepcion = (Array.isArray(equipo.accesorios) ? equipo.accesorios.find(a => (a.accesorio_nombre || '').toLowerCase().includes('bater')) : null);
   
-  const initialPresencia = equipo.bateriaPresencia || equipo.bateria_presencia || (
-    accsRecepcion['Batería'] || accsRecepcion['Bateria'] || accsRecepcion['bateria'] ||
-    (batAccRecepcion ? (batAccRecepcion.presencia || 'CON') : 'CON')
-  );
+  const isAccSueltoInit = getDeviceType(equipo) === 'Accesorio Suelto';
+  const initialPresencia = isAccSueltoInit
+    ? 'SIN'
+    : (equipo.bateriaPresencia || equipo.bateria_presencia || (
+        accsRecepcion['Batería'] || accsRecepcion['Bateria'] || accsRecepcion['bateria'] ||
+        (batAccRecepcion ? (batAccRecepcion.presencia || 'CON') : 'CON')
+      ));
 
   const initialModelo = equipo.bateriaModelo || equipo.bateria_modelo || 
     accsRecepcion['Batería_modelo'] || accsRecepcion['bateria_modelo'] ||
@@ -482,9 +485,55 @@ export default function Step2Diagnosis({
     }
   };
 
+  // Generador automático de texto técnico basado en fallas y repuestos (usa el helper único compartido)
+  const sintetizarTextoTecnico = (
+    fallas,
+    repuestosList,
+    pctBateriaOverride,
+    presBateriaOverride,
+    reemplazoBatOverride
+  ) => {
+    const lineas = [];
+
+    if (!fallas || fallas.length === 0) {
+      lineas.push('- El equipo presenta desgaste por uso operativo, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.');
+    } else if (fallas.length === 1) {
+      const fName = (fallas[0].label || fallas[0].descripcion || 'componente de placa').toLowerCase();
+      lineas.push(`- El equipo presenta falla en ${fName}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`);
+    } else {
+      const lista = fallas.map(f => (f.label || f.descripcion || 'componente de placa').toLowerCase()).join(', ');
+      lineas.push(`- El equipo presenta fallas en: ${lista}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`);
+    }
+
+    const effPresencia = presBateriaOverride !== undefined ? presBateriaOverride : bateriaPresencia;
+    const effPct = pctBateriaOverride !== undefined && pctBateriaOverride !== null ? pctBateriaOverride : bateriaPorcentaje;
+    const effReemplazoBat = reemplazoBatOverride !== undefined ? reemplazoBatOverride : bateriaRecomendarReemplazo;
+
+    const { allBullets } = buildHardwareDiagnosticBullets({
+      ...equipo,
+      repuestos: repuestosList || [],
+      bateria_presencia: effPresencia,
+      bateriaPresencia: effPresencia,
+      bateria_porcentaje_carga: effPresencia === 'CON' ? effPct : null,
+      bateriaCarga: effPresencia === 'CON' ? effPct : null,
+      bateria_estado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
+      bateriaEstado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA'
+    });
+
+    allBullets.forEach(bullet => {
+      lineas.push(`- ${bullet}`);
+    });
+
+    return lineas.join('\n');
+  };
+
   // 5. Dictado por Voz y Redacción Oficial
-  const [textoDiagnostico, setTextoDiagnostico] = useState(equipo.texto_diagnostico || '');
-  const [notasAdicionales, setNotasAdicionales] = useState(equipo.notas_adicionales || '');
+  const [textoDiagnostico, setTextoDiagnostico] = useState(() => {
+    const existente = String(equipo.texto_diagnostico || '').trim();
+    if (existente) return equipo.texto_diagnostico;
+    return sintetizarTextoTecnico(fallasSeleccionadas, repuestos);
+  });
+  const [notasAdicionales, setNotasAdicionales] = useState(() => parseEquipoMetadata(equipo).notasLimpias);
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef(null);
 
@@ -608,56 +657,7 @@ export default function Step2Diagnosis({
     });
   };
 
-  // Generador automático de texto técnico basado en fallas y repuestos (usa el helper único compartido)
-  const sintetizarTextoTecnico = (
-    fallas,
-    repuestosList,
-    pctBateriaOverride,
-    presBateriaOverride,
-    reemplazoBatOverride
-  ) => {
-    const lineas = [];
-
-    if (!fallas || fallas.length === 0) {
-      lineas.push('- El equipo presenta desgaste por uso operativo, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.');
-    } else if (fallas.length === 1) {
-      const fName = (fallas[0].label || fallas[0].descripcion || 'componente de placa').toLowerCase();
-      lineas.push(`- El equipo presenta falla en ${fName}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`);
-    } else {
-      const lista = fallas.map(f => (f.label || f.descripcion || 'componente de placa').toLowerCase()).join(', ');
-      lineas.push(`- El equipo presenta fallas en: ${lista}, requiere ajuste-calibración de parámetros, limpieza y mantenimiento general.`);
-    }
-
-    const effPresencia = presBateriaOverride !== undefined ? presBateriaOverride : bateriaPresencia;
-    const effPct = pctBateriaOverride !== undefined && pctBateriaOverride !== null ? pctBateriaOverride : bateriaPorcentaje;
-    const effReemplazoBat = reemplazoBatOverride !== undefined ? reemplazoBatOverride : bateriaRecomendarReemplazo;
-
-    const { allBullets } = buildHardwareDiagnosticBullets({
-      ...equipo,
-      repuestos: repuestosList || [],
-      bateria_presencia: effPresencia,
-      bateriaPresencia: effPresencia,
-      bateria_porcentaje_carga: effPresencia === 'CON' ? effPct : null,
-      bateriaCarga: effPresencia === 'CON' ? effPct : null,
-      bateria_estado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA',
-      bateriaEstado: effPresencia === 'CON' ? (effReemplazoBat ? 'REEMPLAZO' : 'OPERATIVA') : 'SIN_BATERIA'
-    });
-
-    allBullets.forEach(bullet => {
-      lineas.push(`- ${bullet}`);
-    });
-
-    return lineas.join('\n');
-  };
-
-  // Si el equipo ingresa sin texto_diagnostico guardado, pre-poblar inmediatamente con el diagnóstico + batería + antena
-  useEffect(() => {
-    if (!String(equipo.texto_diagnostico || '').trim()) {
-      const inicial = sintetizarTextoTecnico(fallasSeleccionadas, repuestos);
-      setTextoDiagnostico(inicial);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Helper sintetizador ya declarado antes de textoDiagnostico para inicialización limpia sin efectos secundarios
 
   const handleAgregarRepuestoCatalogo = (item) => {
     const nuevo = {
@@ -885,7 +885,7 @@ export default function Step2Diagnosis({
       motivo_rechazo: reparacionRechazada ? motivoRechazo : null,
       estado_individual: reparacionRechazada ? 'RECHAZADO' : 'EN_DIAGNOSTICO',
       texto_diagnostico: textoDiagnostico,
-      notas_adicionales: notasAdicionales,
+      notas_adicionales: serializeEquipoMetadata({ ...equipo, notas_adicionales: notasAdicionales }),
       descripcion_servicio: equipo.descripcion_servicio_manual && equipo.descripcion_servicio
         ? equipo.descripcion_servicio
         : generarDescripcionServicio({

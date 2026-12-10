@@ -674,13 +674,14 @@ BEGIN
         WHERE orden_id = v_orden_id 
           AND (reparacion_rechazada IS FALSE OR no_autorizo_revision IS TRUE);
 
-        -- Subtotal 2: Accesorios y repuestos marcados con reemplazo
+        -- Subtotal 2: Accesorios y repuestos obligatorios marcados con reemplazo (excluye opcionales)
         SELECT COALESCE(SUM(r.cantidad * r.precio), 0.00) INTO v_subtotal2
         FROM equipo_repuestos_cotizados r
         JOIN orden_equipos e ON r.equipo_id = e.id
         WHERE e.orden_id = v_orden_id 
           AND (e.reparacion_rechazada IS FALSE)
-          AND r.se_reemplaza = true;
+          AND r.se_reemplaza = true
+          AND (r.es_opcional IS FALSE OR r.es_opcional IS NULL);
 
         v_total := v_subtotal1 + v_subtotal2;
 
@@ -703,7 +704,7 @@ FOR EACH ROW EXECUTE FUNCTION fn_recalcular_subtotales_orden();
 
 -- Trigger sobre equipo_repuestos_cotizados
 CREATE TRIGGER trg_recalc_subtotales_repuestos
-AFTER INSERT OR UPDATE OF cantidad, precio, se_reemplaza OR DELETE ON equipo_repuestos_cotizados
+AFTER INSERT OR UPDATE OF cantidad, precio, se_reemplaza, es_opcional OR DELETE ON equipo_repuestos_cotizados
 FOR EACH ROW EXECUTE FUNCTION fn_recalcular_subtotales_orden();
 
 -- ============================================================================

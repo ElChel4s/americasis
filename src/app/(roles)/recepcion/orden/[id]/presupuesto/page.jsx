@@ -111,7 +111,7 @@ function PresupuestoOrdenContent() {
     }, 0);
 
     const subtotal2 = (target.equipos || []).reduce((sum, eq) => {
-      return sum + (eq.repuestos || []).filter(r => r.se_reemplaza).reduce((s, r) => {
+      return sum + (eq.repuestos || []).filter(r => r.se_reemplaza && !r.es_opcional).reduce((s, r) => {
         return s + ((parseInt(r.cantidad, 10) || 1) * (parseFloat(r.precio) || 0));
       }, 0);
     }, 0);
